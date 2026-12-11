@@ -216,7 +216,11 @@ describe("failover chain, from a real provider error", () => {
 			expect(switched).toBe(false)
 			expect(pair.config().actModeApiProvider).toBe("groq")
 			expect(pair.resumed()).toBe(1)
-			expect(bannerPayloads(pair.messages).at(-1)?.summary).toMatch(/still cooling down/)
+			expect(bannerPayloads(pair.messages).at(-1)).toMatchObject({
+				summary: expect.stringMatching(/were on cooldown/),
+				unavailable: true,
+				nextBackup: "nvidia",
+			})
 		})
 
 		it("honors the provider's reported delay in both the countdown and fallback", async () => {

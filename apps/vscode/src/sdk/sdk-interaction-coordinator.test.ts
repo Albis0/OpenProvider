@@ -349,13 +349,46 @@ describe("SdkInteractionCoordinator", () => {
 		const answerPromise = coordinator.handleAskQuestion("Continue?", ["Yes"], undefined)
 		await vi.waitFor(() => expect(task.messageStateHandler.getClineMessages()).toHaveLength(1))
 
-		await new Promise((resolve) => setTimeout(resolve, 1))
 		expect(coordinator.resolvePendingAskQuestion("yes")).toBe(true)
 		await expect(answerPromise).resolves.toBe("yes")
 		expect(task.messageStateHandler.getClineMessages()).toMatchObject([
 			{ type: "ask", ask: "followup" },
 			{ type: "say", say: "user_feedback", text: "yes" },
 		])
+	})
+
+	it("accepts the explicit choice while the state update is still pending", async () => {
+		const task = createTaskProxy("session-123", vi.fn(), vi.fn())
+		const coordinator = new SdkInteractionCoordinator({
+			messages: new SdkMessageCoordinator({ getTask: () => task }),
+			getSessionId: () => "session-123",
+			postStateToWebview: () => new Promise(() => undefined),
+		})
+
+		const answer = coordinator.handleAskQuestion("Switch providers?", ["Switch to groq"], undefined, {
+			requireExplicitChoice: true,
+		})
+		expect(coordinator.resolvePendingAskQuestion("Switch to groq")).toBe(true)
+		await expect(answer).resolves.toBe("Switch to groq")
+		expect(JSON.parse(task.messageStateHandler.getClineMessages()[0].text ?? "{}")).toMatchObject({
+			requireExplicitChoice: true,
+		})
+	})
+
+	it("releases a pending question when the task is cancelled", async () => {
+		const task = createTaskProxy("session-123", vi.fn(), vi.fn())
+		const coordinator = new SdkInteractionCoordinator({
+			messages: new SdkMessageCoordinator({ getTask: () => task }),
+			getSessionId: () => "session-123",
+			postStateToWebview: () => new Promise(() => undefined),
+		})
+
+		const answer = coordinator.handleAskQuestion("Switch providers?", ["Switch to groq"], undefined)
+		coordinator.clearPending("Task cancelled")
+
+		await expect(answer).resolves.toBe("")
+		expect(coordinator.resolvePendingAskQuestion("Switch to groq")).toBe(false)
+		expect(task.messageStateHandler.getClineMessages()).toHaveLength(1)
 	})
 
 	it("shows an error row and stops immediately when the mistake limit is reached", async () => {

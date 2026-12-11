@@ -8,7 +8,12 @@
  */
 import type { ApiConfiguration, ApiProvider } from "@shared/api"
 import type { ClineMessage } from "@shared/ExtensionMessage"
-import type { FailoverMode } from "@shared/provider-failover"
+import {
+	DEFAULT_FAILOVER_ORDER,
+	type FailoverMode,
+	normalizeFailoverOrder,
+	type ProviderFailoverNotice,
+} from "@shared/provider-failover"
 import type { Mode } from "@shared/storage/types"
 import { toLegacyApiProvider } from "@/shared/model-catalog/provider-helpers"
 import { Logger } from "@/shared/services/Logger"
@@ -181,11 +186,12 @@ export class SdkFailoverCoordinator {
 		}
 
 		const config = this.options.getApiConfiguration()
+		const taskMode = this.options.getMode()
 		// Belt and braces against a stale `failedProviderId`: whatever is
 		// currently configured is also off the table, because "switching" onto
 		// the provider already in use is a no-op that still emits a banner and
 		// resumes — i.e. an infinite retry against the thing that just failed.
-		const active = this.options.getMode() === "plan" ? config.planModeApiProvider : config.actModeApiProvider
+		const active = taskMode === "plan" ? config.planModeApiProvider : config.actModeApiProvider
 		if (active) {
 			this.exhausted.add(toLegacyApiProvider(active))
 		}
@@ -203,16 +209,33 @@ export class SdkFailoverCoordinator {
 		if (next.kind !== "ready") {
 			const reason =
 				next.kind === "cooling"
-					? "the remaining fallback providers with credentials are still cooling down. See their retry times in Settings → Provider Priority."
-					: "no other provider with credentials is available to switch to. Check the fallback order and credentials in Settings → Provider Priority."
+					? "the remaining fallback providers with credentials were on cooldown."
+					: "no other provider with credentials was available to switch to."
 			this.announce(
 				`${attempt.failedProviderId ?? "The provider"} ${describeFailureKind(attempt.kind ?? "rate-limit")}, but ${reason}`,
+				next.kind === "cooling" ? next.provider : undefined,
 			)
 			return { kind: "exhausted" }
 		}
 
-		if (mode === "ask" && !(await this.confirmSwitch(next.provider, attempt))) {
-			return { kind: "declined" }
+		if (mode === "ask") {
+			if (!(await this.confirmSwitch(next.provider, attempt))) {
+				return { kind: "declined" }
+			}
+			// The task mode, settings, or credentials can change while the prompt is open.
+			const current = this.options.getApiConfiguration()
+			const currentActive = taskMode === "plan" ? current.planModeApiProvider : current.actModeApiProvider
+			const currentOrder = normalizeFailoverOrder(this.options.getFailoverOrder() ?? DEFAULT_FAILOVER_ORDER)
+			if (
+				this.options.getMode() !== taskMode ||
+				currentActive !== active ||
+				this.options.getFailoverMode() === "stop" ||
+				!currentOrder.includes(next.provider) ||
+				!this.options.hasCredentials(next.provider, current) ||
+				(this.cooldownUntil.get(next.provider) ?? 0) > this.now()
+			) {
+				return { kind: "declined" }
+			}
 		}
 
 		await this.switchTo(next.provider, attempt)
@@ -229,13 +252,11 @@ export class SdkFailoverCoordinator {
 		const from = attempt.failedProviderId ?? "The provider"
 
 		const answer = await this.options.askQuestion(
-			`${from} ${describeFailureKind(attempt.kind ?? "rate-limit")}.\n\n${attempt.summary}\n\nSwitch to ${provider} and continue?`,
+			`${from} ${describeFailureKind(attempt.kind ?? "rate-limit")}.\n\n${attempt.summary}\n\nChoose “${switchAnswer}” to continue.`,
 			[switchAnswer, STAY_ANSWER],
 		)
 
-		// Anything other than an explicit refusal proceeds: the user was asked
-		// mid-task and a typed reply like "yes go ahead" should not read as no.
-		return answer.trim() !== STAY_ANSWER
+		return answer.trim().toLowerCase() === switchAnswer.toLowerCase()
 	}
 
 	/**
@@ -244,14 +265,15 @@ export class SdkFailoverCoordinator {
 	 * Uses the same banner as a successful switch, with no `to` provider, so the
 	 * two outcomes read as one story rather than two unrelated features.
 	 */
-	private announce(reason: string): void {
+	private announce(reason: string, nextBackup?: ProviderFailoverNotice["nextBackup"]): void {
 		Logger.log(`[Failover] ${reason}`)
+		const notice: ProviderFailoverNotice = { from: "", to: "", summary: reason, unavailable: true, nextBackup }
 		this.options.emitMessages([
 			{
 				ts: Date.now(),
 				type: "say",
 				say: "provider_failover",
-				text: JSON.stringify({ from: "", to: "", summary: reason }),
+				text: JSON.stringify(notice),
 				partial: false,
 			},
 		])
@@ -281,7 +303,7 @@ export class SdkFailoverCoordinator {
 					from: attempt.failedProviderId ?? "The provider",
 					to: provider,
 					summary: attempt.summary,
-				}),
+				} satisfies ProviderFailoverNotice),
 				partial: false,
 			},
 		])

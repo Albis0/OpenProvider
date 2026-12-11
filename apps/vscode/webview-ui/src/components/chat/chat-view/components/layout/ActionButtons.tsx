@@ -135,7 +135,9 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 
 	return (
 		<div className="flex flex-col gap-1 px-3.5" style={{ opacity }}>
-			{retryAt !== undefined && <ProviderCooldown providerId={provider} remainingMs={retryAt - now} />}
+			{provider && retryAt !== undefined && (
+				<ProviderCooldown label={`${provider} is rate limited`} remainingMs={retryAt - now} />
+			)}
 			<div className="flex">
 				{primaryText && primaryAction && (
 					<VSCodeButton

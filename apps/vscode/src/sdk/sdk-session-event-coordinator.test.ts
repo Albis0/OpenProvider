@@ -454,6 +454,7 @@ describe("SdkSessionEventCoordinator", () => {
 				expect(options.setTurnPhase).toHaveBeenCalledWith("error", 3)
 			} else {
 				expect(options.setTurnPhase).not.toHaveBeenCalled()
+				expect(options.messages.appendAndEmit).not.toHaveBeenCalled()
 			}
 		})
 

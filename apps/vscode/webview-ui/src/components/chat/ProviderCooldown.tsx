@@ -23,7 +23,7 @@ export function useCooldownClock(retryAt: number | undefined): number {
 	return now
 }
 
-export function ProviderCooldown({ remainingMs, providerId }: { remainingMs: number; providerId?: string }) {
+export function ProviderCooldown({ remainingMs, label = "Rate limited" }: { remainingMs: number; label?: string }) {
 	if (remainingMs <= 0) {
 		return null
 	}
@@ -34,7 +34,7 @@ export function ProviderCooldown({ remainingMs, providerId }: { remainingMs: num
 	const duration = hours ? `${hours}h ${minutes}m` : minutes ? `${minutes}m ${remainingSeconds}s` : `${remainingSeconds}s`
 	return (
 		<div className="text-xs text-description tabular-nums">
-			{providerId ? `${providerId} is rate limited` : "Rate limited"} · cooldown ends in {duration}
+			{label} · cooldown ends in {duration}
 		</div>
 	)
 }

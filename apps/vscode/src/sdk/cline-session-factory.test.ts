@@ -387,7 +387,7 @@ describe("buildSessionConfig", () => {
 			{
 				stateManager: {
 					getApiConfiguration,
-					getGlobalSettingsKey: () => ["groq", "openai-compatible", "nvidia"] as const,
+					getGlobalSettingsKey: () => ["groq", "openai-compatible", "nvidia", "openai"] as const,
 				},
 			},
 			{},
@@ -396,7 +396,7 @@ describe("buildSessionConfig", () => {
 		expect(response).toEqual({
 			providers: [
 				{ providerId: "groq", hasCredentials: false },
-				{ providerId: "openai-compatible", hasCredentials: true },
+				{ providerId: "openai", hasCredentials: true },
 				{ providerId: "nvidia", hasCredentials: true },
 			],
 		})

@@ -365,6 +365,7 @@ export interface ClineAskQuestion {
 	question: string
 	options?: string[]
 	selected?: string
+	requireExplicitChoice?: boolean
 }
 
 export interface ClineApiReqInfo {

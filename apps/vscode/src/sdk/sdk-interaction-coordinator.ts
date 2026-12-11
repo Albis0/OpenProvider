@@ -120,10 +120,16 @@ export class SdkInteractionCoordinator {
 		})
 	}
 
-	async handleAskQuestion(question: string, options: string[], _context: unknown): Promise<string> {
+	handleAskQuestion(
+		question: string,
+		options: string[],
+		_context: unknown,
+		settings?: { requireExplicitChoice?: boolean },
+	): Promise<string> {
 		const askData: ClineAskQuestion = {
 			question,
 			options: options?.length ? options : undefined,
+			requireExplicitChoice: settings?.requireExplicitChoice,
 		}
 		const askMessage: ClineMessage = {
 			ts: this.nextMessageTs(),
@@ -133,15 +139,27 @@ export class SdkInteractionCoordinator {
 			partial: false,
 		}
 
-		this.options.messages.appendAndEmit([askMessage], {
-			type: "status",
-			payload: { sessionId: this.options.getSessionId(), status: "running" },
-		})
-		this.options.setTurnPhase?.("awaiting_followup", askMessage.ts)
-		await this.options.postStateToWebview()
-
-		return new Promise<string>((resolve) => {
+		return new Promise<string>((resolve, reject) => {
+			this.pendingAskResolve?.("")
 			this.pendingAskResolve = resolve
+
+			const onPublishError = (error: unknown) => {
+				if (this.pendingAskResolve === resolve) {
+					this.pendingAskResolve = undefined
+					reject(error)
+				}
+			}
+
+			try {
+				this.options.messages.appendAndEmit([askMessage], {
+					type: "status",
+					payload: { sessionId: this.options.getSessionId(), status: "running" },
+				})
+				this.options.setTurnPhase?.("awaiting_followup", askMessage.ts)
+				void this.options.postStateToWebview().catch(onPublishError)
+			} catch (error) {
+				onPublishError(error)
+			}
 		})
 	}
 
@@ -236,7 +254,9 @@ export class SdkInteractionCoordinator {
 	}
 
 	clearPending(reason: string): void {
+		const resolveAsk = this.pendingAskResolve
 		this.pendingAskResolve = undefined
+		resolveAsk?.("")
 		const pendingMessage = this.pendingToolApprovalMessage
 		this.pendingToolApprovalMessage = undefined
 		if (this.pendingToolApprovalResolve) {

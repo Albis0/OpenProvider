@@ -227,15 +227,29 @@ describe("SdkFailoverCoordinator", () => {
 		expect(resumeTurn).not.toHaveBeenCalled()
 	})
 
-	// The user is answering mid-task and may type instead of clicking; only an
-	// explicit refusal should block the switch.
-	it("treats a free-text reply as consent", async () => {
-		const { coordinator, resumeTurn } = makeCoordinator({ mode: "ask", answer: "yes go ahead" })
+	it.each([
+		"",
+		"no",
+		"yes go ahead",
+		"Switch to Gemini",
+	])("requires the named switch choice in ask mode (%j)", async (answer) => {
+		const { coordinator, applyApiConfiguration, resumeTurn } = makeCoordinator({ mode: "ask", answer })
 
-		const outcome = await coordinator.handleRateLimit(attempt())
+		expect(await coordinator.handleRateLimit(attempt())).toEqual({ kind: "declined" })
+		expect(applyApiConfiguration).not.toHaveBeenCalled()
+		expect(resumeTurn).not.toHaveBeenCalled()
+	})
 
-		expect(outcome).toEqual({ kind: "switched", to: "groq" })
-		expect(resumeTurn).toHaveBeenCalledTimes(1)
+	it("checks that the confirmed provider remains in the fallback order after the prompt", async () => {
+		const order: ApiProvider[] = ["nvidia", "groq"]
+		const { coordinator, askQuestion, applyApiConfiguration } = makeCoordinator({ mode: "ask", order })
+		askQuestion.mockImplementationOnce(async () => {
+			order.pop()
+			return "Switch to groq"
+		})
+
+		expect(await coordinator.handleRateLimit(attempt())).toEqual({ kind: "declined" })
+		expect(applyApiConfiguration).not.toHaveBeenCalled()
 	})
 
 	it("does not ask when there is nothing to switch to", async () => {

@@ -1,8 +1,8 @@
 import { setCompactionStrategyGlobally } from "@cline/core"
-import type { ApiProvider } from "@shared/api"
 import { Empty } from "@shared/proto/cline/common"
 import { PlanActMode, McpDisplayMode as ProtoMcpDisplayMode, UpdateSettingsRequest } from "@shared/proto/cline/state"
 import { convertProtoToApiProvider } from "@shared/proto-conversions/models/api-configuration-conversion"
+import { normalizeFailoverOrder } from "@shared/provider-failover"
 import { OpenaiReasoningEffort } from "@shared/storage/types"
 import { TelemetrySetting } from "@shared/TelemetrySetting"
 import { ClineEnv } from "@/config"
@@ -121,7 +121,7 @@ export async function updateSettings(controller: Controller, request: UpdateSett
 		// array — an empty one could mean either "clear the list" or "not part of
 		// this patch". The companion flag says which.
 		if (request.providerFailoverOrderSet) {
-			controller.stateManager.setGlobalState("providerFailoverOrder", request.providerFailoverOrder as ApiProvider[])
+			controller.stateManager.setGlobalState("providerFailoverOrder", normalizeFailoverOrder(request.providerFailoverOrder))
 		}
 
 		// Update terminal timeout setting

@@ -15,6 +15,15 @@ describe("OptionsButtons", () => {
 		vi.clearAllMocks()
 	})
 
+	it("sends just the selected option for explicit choices with a draft in the composer", async () => {
+		askResponseMock.mockResolvedValue({})
+
+		render(<OptionsButtons inputValue="Unsent draft" isActive options={["Switch to groq"]} requireExplicitChoice />)
+		fireEvent.click(screen.getByRole("button", { name: "Switch to groq" }))
+
+		expect(askResponseMock).toHaveBeenCalledWith(expect.objectContaining({ text: "Switch to groq" }))
+	})
+
 	it("removes hover affordance from the other options immediately after a selection", async () => {
 		askResponseMock.mockReturnValue(new Promise(() => undefined))
 

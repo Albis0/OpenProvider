@@ -12,7 +12,7 @@
  * message history).
  */
 import type { ApiConfiguration, ApiProvider } from "@shared/api"
-import { DEFAULT_FAILOVER_ORDER } from "@shared/provider-failover"
+import { DEFAULT_FAILOVER_ORDER, normalizeFailoverOrder } from "@shared/provider-failover"
 import type { Mode } from "@shared/storage/types"
 import { toLegacyApiProvider } from "@/shared/model-catalog/provider-helpers"
 
@@ -47,33 +47,37 @@ export interface FailoverCandidateInput {
 	now?: () => number
 }
 
-type FailoverCandidate = { kind: "ready"; provider: ApiProvider } | { kind: "cooling" | "unavailable" }
+type FailoverCandidate =
+	| { kind: "ready"; provider: ApiProvider }
+	| { kind: "cooling"; provider: ApiProvider; retryAt: number }
+	| { kind: "unavailable" }
 
 /** Finds the first eligible provider and distinguishes cooling backups from an exhausted order. */
 export function selectNextProvider(input: FailoverCandidateInput): FailoverCandidate {
-	const order = input.configuredOrder ?? DEFAULT_FAILOVER_ORDER
+	const order = normalizeFailoverOrder(input.configuredOrder ?? DEFAULT_FAILOVER_ORDER)
 	const failed = input.failedProviderId ? toLegacyApiProvider(input.failedProviderId) : undefined
 	const active = input.activeProviderId ? toLegacyApiProvider(input.activeProviderId) : undefined
 	const now = (input.now ?? Date.now)()
 
-	let hasCoolingBackup = false
+	let earliestBackup: Extract<FailoverCandidate, { kind: "cooling" }> | undefined
 
 	for (const candidate of order) {
-		const normalized = toLegacyApiProvider(candidate)
-		if (normalized === failed || normalized === active || !input.hasCredentials(normalized)) {
+		if (candidate === failed || candidate === active || !input.hasCredentials(candidate)) {
 			continue
 		}
-		const until = input.cooldownUntil?.get(normalized)
+		const until = input.cooldownUntil?.get(candidate)
 		if (until !== undefined && until > now) {
-			hasCoolingBackup = true
+			if (!earliestBackup || until < earliestBackup.retryAt) {
+				earliestBackup = { kind: "cooling", provider: candidate, retryAt: until }
+			}
 			continue
 		}
-		if (!input.exhausted.has(normalized)) {
+		if (!input.exhausted.has(candidate)) {
 			return { kind: "ready", provider: candidate }
 		}
 	}
 
-	return { kind: hasCoolingBackup ? "cooling" : "unavailable" }
+	return earliestBackup ?? { kind: "unavailable" }
 }
 
 /**

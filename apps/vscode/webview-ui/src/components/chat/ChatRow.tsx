@@ -54,6 +54,7 @@ import HookMessage from "./HookMessage"
 import { MarkdownRow } from "./MarkdownRow"
 import NewTaskPreview from "./NewTaskPreview"
 import PlanCompletionOutputRow from "./PlanCompletionOutputRow"
+import { ProviderFailoverRow } from "./ProviderFailoverRow"
 import QuoteButton from "./QuoteButton"
 import ReportBugPreview from "./ReportBugPreview"
 import { RequestStartRow } from "./RequestStartRow"
@@ -146,7 +147,7 @@ export const ChatRowContent = memo(
 		reasoningContent,
 		responseStarted,
 	}: ChatRowContentProps) => {
-		const { backgroundEditEnabled, mcpServers, vscodeTerminalExecutionMode, clineMessages, showFeatureTips } =
+		const { backgroundEditEnabled, mcpServers, vscodeTerminalExecutionMode, clineMessages, showFeatureTips, turnState } =
 			useExtensionState()
 		const [quoteButtonState, setQuoteButtonState] = useState<QuoteButtonState>({
 			visible: false,
@@ -850,56 +851,8 @@ export const ChatRowContent = memo(
 								</div>
 							</div>
 						)
-					case "provider_failover": {
-						// The provider changed mid-task. Loud on purpose: from here on a
-						// different model is answering, and if that goes unnoticed the
-						// shift in output style looks like the model degrading for no
-						// reason. Full-width bar, warning colour and an explicit
-						// `from → to` so it cannot be mistaken for assistant prose.
-						let from = ""
-						let to = ""
-						let summary = ""
-						try {
-							const parsed = JSON.parse(message.text ?? "{}")
-							from = String(parsed.from ?? "")
-							to = String(parsed.to ?? "")
-							summary = String(parsed.summary ?? "")
-						} catch {
-							// Older messages stored a plain sentence. Showing it beats
-							// dropping the one notice that says the model changed.
-							summary = message.text ?? ""
-						}
-						// `to` empty means failover looked at this failure and chose not
-						// to act. That case is shown too: a silent no-op is
-						// indistinguishable from a broken engine, which is how a dead
-						// code path in this very feature survived unnoticed.
-						const switched = to.length > 0
-						return (
-							<div className="my-2 rounded-sm border-l-2 border-warning bg-quote px-3 py-2.5">
-								<div className="flex items-center gap-2">
-									<TriangleAlertIcon className="size-3 shrink-0 text-warning" />
-									<span className="text-base font-semibold text-foreground">
-										{switched ? "Provider switched" : "Provider switch unavailable"}
-									</span>
-								</div>
-								{switched && (
-									<div className="mt-1.5 flex flex-wrap items-center gap-1.5 pl-5 text-base">
-										<span className="rounded-sm bg-badge-background px-1.5 py-0.5 font-mono text-badge-foreground line-through opacity-70">
-											{from}
-										</span>
-										<span className="text-descriptionForeground">→</span>
-										<span className="rounded-sm bg-badge-background px-1.5 py-0.5 font-mono font-semibold text-badge-foreground">
-											{to}
-										</span>
-										<span className="text-descriptionForeground">now answering</span>
-									</div>
-								)}
-								{summary && (
-									<div className="mt-1.5 break-words pl-5 text-sm text-descriptionForeground">{summary}</div>
-								)}
-							</div>
-						)
-					}
+					case "provider_failover":
+						return <ProviderFailoverRow text={message.text ?? ""} />
 					case "text": {
 						return (
 							<WithCopyButton
@@ -1095,11 +1048,13 @@ export const ChatRowContent = memo(
 						let question: string | undefined
 						let options: string[] | undefined
 						let selected: string | undefined
+						let requireExplicitChoice: boolean | undefined
 						try {
 							const parsedMessage = JSON.parse(message.text || "{}") as ClineAskQuestion
 							question = parsedMessage.question
 							options = parsedMessage.options
 							selected = parsedMessage.selected
+							requireExplicitChoice = parsedMessage.requireExplicitChoice
 						} catch (_e) {
 							// legacy messages would pass question directly
 							question = message.text
@@ -1134,10 +1089,13 @@ export const ChatRowContent = memo(
 									<OptionsButtons
 										inputValue={inputValue}
 										isActive={
-											(isLast && lastModifiedMessage?.ask === "followup") ||
-											(!selected && options && options.length > 0)
+											requireExplicitChoice
+												? turnState?.phase === "awaiting_followup" && turnState.anchorTs === message.ts
+												: (isLast && lastModifiedMessage?.ask === "followup") ||
+													(!selected && options && options.length > 0)
 										}
 										options={options}
+										requireExplicitChoice={requireExplicitChoice}
 										selected={selected}
 									/>
 								</div>

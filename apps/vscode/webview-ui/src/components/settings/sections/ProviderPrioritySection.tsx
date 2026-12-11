@@ -2,7 +2,7 @@ import type { ApiProvider } from "@shared/api"
 import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
 import { Empty } from "@shared/proto/cline/common"
 import { UpdateSettingsRequest } from "@shared/proto/cline/state"
-import { DEFAULT_FAILOVER_ORDER, type FailoverMode } from "@shared/provider-failover"
+import { DEFAULT_FAILOVER_ORDER, type FailoverMode, normalizeFailoverOrder } from "@shared/provider-failover"
 import { VSCodeRadio, VSCodeRadioGroup } from "@vscode/webview-ui-toolkit/react"
 import { ChevronDown, ChevronUp, X } from "lucide-react"
 import React, { useEffect, useMemo, useState } from "react"
@@ -24,7 +24,7 @@ const MODE_OPTIONS: Array<{ value: FailoverMode; label: string; description: str
 	{
 		value: "ask",
 		label: "Ask first",
-		description: "Show a prompt when a provider is rate limited, and wait for your choice.",
+		description: "Ask you to confirm the named provider before switching.",
 	},
 	{
 		value: "auto",
@@ -55,13 +55,12 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 
 	const mode: FailoverMode = providerFailoverMode ?? "ask"
 
-	const order = providerFailoverOrder ?? DEFAULT_FAILOVER_ORDER
+	const order = useMemo(() => normalizeFailoverOrder(providerFailoverOrder ?? DEFAULT_FAILOVER_ORDER), [providerFailoverOrder])
 	const retryTimes = Object.entries(providerRetryAt ?? {})
 	const lastRetryAt = Math.max(0, ...retryTimes.map(([, retryAt]) => retryAt))
 	const now = useCooldownClock(lastRetryAt || undefined)
 	const activeRetryTimes = new Map(retryTimes.filter(([, retryAt]) => retryAt > now))
-	const orderedIds = new Set<string>(order.map(toLegacyApiProvider))
-	const cooldownsOutsideOrder = [...activeRetryTimes].filter(([providerId]) => !orderedIds.has(providerId))
+	const cooldownsOutsideOrder = [...activeRetryTimes].filter(([providerId]) => !order.includes(toLegacyApiProvider(providerId)))
 
 	// State snapshots can recreate the array even when its contents are unchanged.
 	const orderKey = order.length ? JSON.stringify(order) : ""
@@ -75,7 +74,11 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 		ModelsServiceClient.getProviderFailoverStatus(Empty.create())
 			.then(({ providers }) => {
 				if (!cancelled) {
-					setCredentialsById(new Map(providers.map(({ providerId, hasCredentials }) => [providerId, hasCredentials])))
+					setCredentialsById(
+						new Map(
+							providers.map(({ providerId, hasCredentials }) => [toLegacyApiProvider(providerId), hasCredentials]),
+						),
+					)
 				}
 			})
 			.catch(() => {
@@ -96,19 +99,18 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 	// The catalog is the source of display names; ids the catalog does not know
 	// still render (by id) rather than silently disappearing from the user's list.
 	const displayNameById = useMemo(() => {
-		const map = new Map<string, string>()
+		const map = new Map<ApiProvider, string>()
 		for (const provider of providers) {
 			map.set(toLegacyApiProvider(provider.id), provider.name)
 		}
 		return map
 	}, [providers])
 
-	// Everything in the catalog that is not already in the list, so the add
-	// dropdown never offers a duplicate.
 	const addableProviders = useMemo(() => {
-		const inOrder = new Set<string>(order)
-		return providers.filter((provider) => !inOrder.has(provider.id)).sort((a, b) => a.name.localeCompare(b.name))
-	}, [providers, order])
+		return [...displayNameById]
+			.filter(([providerId]) => !order.includes(providerId))
+			.sort(([, left], [, right]) => left.localeCompare(right))
+	}, [displayNameById, order])
 
 	const atFreeLimit = order.length >= FREE_PROVIDER_SLOTS
 
@@ -142,11 +144,12 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 		commit(order.filter((_, i) => i !== index))
 	}
 
-	const add = (providerId: string) => {
-		if (order.includes(providerId as ApiProvider) || atFreeLimit) {
+	const add = (value: string) => {
+		const providerId = toLegacyApiProvider(value)
+		if (order.includes(providerId) || atFreeLimit) {
 			return
 		}
-		commit([...order, providerId as ApiProvider])
+		commit([...order, providerId])
 	}
 
 	return (
@@ -184,15 +187,14 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 
 					<ul aria-busy={savingOrder} className="list-none p-0 m-0 flex flex-col gap-1" id="provider-failover-order">
 						{order.map((providerId, index) => {
-							const canonicalId = toLegacyApiProvider(providerId)
-							const retryAt = activeRetryTimes.get(canonicalId)
+							const retryAt = activeRetryTimes.get(providerId)
 							return (
 								<li
 									className="flex items-center gap-2 py-1.5 px-2 rounded-(--radius-surface) border border-hairline hover:bg-surface-hover transition-colors"
 									key={providerId}>
 									<span className="text-xs w-4 text-description">{index + 1}</span>
 									<div className="min-w-0 flex-1">
-										<div className="truncate">{displayNameById.get(canonicalId) ?? providerId}</div>
+										<div className="truncate">{displayNameById.get(providerId) ?? providerId}</div>
 										{credentialsById.has(providerId) && (
 											<div className="text-xs text-description">
 												{credentialsById.get(providerId)
@@ -237,7 +239,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 							<ul className="list-none p-0 my-1 space-y-1">
 								{cooldownsOutsideOrder.map(([providerId, retryAt]) => (
 									<li key={providerId}>
-										<div>{displayNameById.get(providerId) ?? providerId}</div>
+										<div>{displayNameById.get(toLegacyApiProvider(providerId)) ?? providerId}</div>
 										<ProviderCooldown remainingMs={retryAt - now} />
 									</li>
 								))}
@@ -280,9 +282,9 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 								<SelectValue placeholder={atFreeLimit ? "All free slots used" : "Add a provider…"} />
 							</SelectTrigger>
 							<SelectContent>
-								{addableProviders.map((provider) => (
-									<SelectItem key={provider.id} value={provider.id}>
-										{provider.name}
+								{addableProviders.map(([providerId, name]) => (
+									<SelectItem key={providerId} value={providerId}>
+										{name}
 									</SelectItem>
 								))}
 							</SelectContent>

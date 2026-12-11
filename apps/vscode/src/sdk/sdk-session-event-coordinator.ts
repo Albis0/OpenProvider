@@ -129,7 +129,7 @@ export class SdkSessionEventCoordinator {
 			// here — the reply arrives over the webview's gRPC channel, not
 			// through this event stream, so it cannot deadlock on itself.
 			const switched = await this.handleProviderFailure(agentFailure.error, event.payload.sessionId)
-			if (this.options.sessions.getActiveSession() !== activeSession) {
+			if (this.options.sessions.getActiveSession() !== activeSession || this.options.getTurnPhase?.() === "resumable") {
 				return
 			}
 			if (switched) {

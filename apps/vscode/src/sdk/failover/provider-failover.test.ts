@@ -118,6 +118,28 @@ describe("selectNextProvider", () => {
 			}),
 		).toEqual({ kind: "unavailable" })
 	})
+
+	it("uses a canonical provider ID when a saved fallback contains an alias", () => {
+		expect(select({ configuredOrder: ["openai-compatible", "openai", "groq"] as ApiProvider[] })).toEqual({
+			kind: "ready",
+			provider: "openai",
+		})
+	})
+
+	it("chooses the earliest keyed fallback cooldown when every backup is waiting", () => {
+		expect(
+			select({
+				configuredOrder: ["nvidia", "groq", "gemini"],
+				hasCredentials: (id) => id !== "gemini",
+				cooldownUntil: new Map([
+					["nvidia", 180],
+					["groq", 140],
+					["gemini", 120],
+				]),
+				now: () => 100,
+			}),
+		).toEqual({ kind: "cooling", provider: "groq", retryAt: 140 })
+	})
 })
 
 describe("buildProviderSwitchPatch", () => {

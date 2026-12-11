@@ -31,9 +31,9 @@ This fork removes the parts of Cline that depend on Cline's own hosted account, 
 
 ## Why
 
-Most coding agents assume a single paid API in the background. OpenProvider is built around free-tier providers. In **Settings → Provider Priority**, you can choose whether to ask before switching providers, switch automatically, or stay on the active provider after a rate limit. Each row shows whether OpenProvider found credentials for that provider. An empty fallback order stays empty across restarts. Use **Restore default order** to bring back the built-in list.
+Most coding agents assume a single paid API in the background. OpenProvider is built around free-tier providers. In **Settings → Provider Priority**, you can choose whether to ask before switching providers, switch automatically, or stay on the active provider after a rate limit. In **Ask first**, choose the named switch option to approve. Each provider gets one slot and shows whether OpenProvider found credentials for it. An empty fallback order stays empty across restarts. Use **Restore default order** to bring back the built-in list.
 
-Providers that hit a rate limit show a live cooldown in **Provider Priority**, including providers outside the fallback list. The chat also shows the active provider's countdown above **Retry**. OpenProvider uses the provider's retry time when supplied and a two-minute cooldown otherwise. Fallback skips providers with an active cooldown and tells you when the remaining backups are still cooling down.
+Providers that hit a rate limit show a live cooldown in **Provider Priority**, including providers outside the fallback list. The chat also shows the active provider's countdown above **Retry**. OpenProvider uses the provider's retry time when supplied and a two-minute cooldown otherwise. Fallback skips providers with an active cooldown. If all available backups are cooling down, the chat shows the earliest backup countdown and links to **Provider Priority**.
 
 The roadmap includes:
 

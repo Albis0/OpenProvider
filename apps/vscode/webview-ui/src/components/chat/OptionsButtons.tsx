@@ -37,11 +37,13 @@ export const OptionsButtons = ({
 	selected,
 	isActive,
 	inputValue,
+	requireExplicitChoice,
 }: {
 	options?: string[]
 	selected?: string
 	isActive?: boolean
 	inputValue?: string
+	requireExplicitChoice?: boolean
 }) => {
 	const optionItems = options ?? []
 	const optionsKey = optionItems.join("\u0000")
@@ -87,7 +89,7 @@ export const OptionsButtons = ({
 							await TaskServiceClient.askResponse(
 								AskResponseRequest.create({
 									responseType: "messageResponse",
-									text: option + (inputValue ? `: ${inputValue?.trim()}` : ""),
+									text: option + (!requireExplicitChoice && inputValue ? `: ${inputValue.trim()}` : ""),
 									images: [],
 								}),
 							)

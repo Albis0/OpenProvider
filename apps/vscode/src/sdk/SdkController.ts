@@ -540,7 +540,8 @@ export class Controller {
 			// An empty prompt resumes the interrupted turn rather than adding a
 			// new user message — the same thing the Retry button does.
 			resumeTurn: () => this.askResponse(),
-			askQuestion: (question, options) => this.interactions.handleAskQuestion(question, options, undefined),
+			askQuestion: (question, options) =>
+				this.interactions.handleAskQuestion(question, options, undefined, { requireExplicitChoice: true }),
 			onCooldownChanged: () => {
 				void this.postStateToWebview().catch((error) =>
 					Logger.warn("[SdkController] Failed to post provider cooldown:", error),

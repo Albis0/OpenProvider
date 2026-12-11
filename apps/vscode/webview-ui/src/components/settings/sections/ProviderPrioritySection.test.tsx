@@ -45,6 +45,23 @@ describe("Provider Priority fallback order", () => {
 		await waitFor(() => expect(getProviderFailoverStatus).toHaveBeenCalledOnce())
 	})
 
+	it("shows a single fallback per provider and saves canonical IDs on the next edit", async () => {
+		setSavedOrder(["openai-compatible", "groq", "openai"] as ApiProvider[])
+		getProviderFailoverStatus.mockResolvedValue({
+			providers: [{ providerId: "openai", hasCredentials: true }],
+		})
+		openProviderPriority()
+
+		const [openai, groq] = screen.getAllByRole("listitem")
+		expect(await within(openai).findByText("Credentials found")).toBeInTheDocument()
+		expect(screen.getAllByRole("listitem")).toHaveLength(2)
+		fireEvent.click(within(groq).getByRole("button", { name: "Move groq up" }))
+		expect(updateSettings).toHaveBeenCalledWith(
+			expect.objectContaining({ providerFailoverOrder: ["groq", "openai"], providerFailoverOrderSet: true }),
+		)
+		await waitFor(() => expect(within(groq).getByRole("button", { name: "Move groq up" })).toBeEnabled())
+	})
+
 	it("shows missing keys, opens API Configuration, and rechecks when reopened", async () => {
 		setSavedOrder(["groq", "nvidia"])
 		getProviderFailoverStatus.mockResolvedValue({
