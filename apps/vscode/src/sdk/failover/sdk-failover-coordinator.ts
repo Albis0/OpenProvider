@@ -10,6 +10,7 @@ import type { ApiConfiguration, ApiProvider } from "@shared/api"
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import type { FailoverMode } from "@shared/provider-failover"
 import type { Mode } from "@shared/storage/types"
+import { toLegacyApiProvider } from "@/shared/model-catalog/provider-helpers"
 import { Logger } from "@/shared/services/Logger"
 import { describeFailureKind, type FailureKind } from "./failure-classifier"
 import { buildProviderSwitchPatch, RATE_LIMIT_COOLDOWN_MS, selectNextProvider } from "./provider-failover"
@@ -39,6 +40,7 @@ export interface SdkFailoverCoordinatorOptions {
 	 * blocks the turn until answered — no new UI or round-trip is needed.
 	 */
 	askQuestion: (question: string, options: string[]) => Promise<string>
+	onCooldownChanged?: () => void
 	/** Injectable clock, so cooldown behaviour is testable without waiting. */
 	now?: () => number
 }
@@ -103,6 +105,27 @@ export class SdkFailoverCoordinator {
 		return this.options.now?.() ?? Date.now()
 	}
 
+	/** Active cooldown deadlines in epoch milliseconds, keyed by canonical provider ID. */
+	getProviderRetryTimes(): Record<string, number> {
+		const now = this.now()
+		for (const [providerId, retryAt] of this.cooldownUntil) {
+			if (retryAt <= now) {
+				this.cooldownUntil.delete(providerId)
+			}
+		}
+		return Object.fromEntries(this.cooldownUntil)
+	}
+
+	private recordCooldown(providerId: string, retryAfterMs?: number): void {
+		const reportedDelay = Number.isFinite(retryAfterMs) ? (retryAfterMs ?? 0) : 0
+		const retryAt = this.now() + Math.max(reportedDelay, RATE_LIMIT_COOLDOWN_MS)
+		const previousRetryAt = this.cooldownUntil.get(providerId)
+		if (previousRetryAt === undefined || retryAt > previousRetryAt) {
+			this.cooldownUntil.set(providerId, retryAt)
+			this.options.onCooldownChanged?.()
+		}
+	}
+
 	/** Called at the start of each send so a new turn starts with a clean slate. */
 	beginTurn(): void {
 		if (this.isRetrying) {
@@ -132,6 +155,11 @@ export class SdkFailoverCoordinator {
 	 * every other outcome leaves the normal error path alone.
 	 */
 	async handleRateLimit(attempt: FailoverAttempt): Promise<FailoverOutcome> {
+		const failedProvider = attempt.failedProviderId ? toLegacyApiProvider(attempt.failedProviderId) : undefined
+		// Record throttling even when the user plans to retry manually.
+		if (failedProvider && (attempt.kind ?? "rate-limit") === "rate-limit") {
+			this.recordCooldown(failedProvider, attempt.retryAfterMs)
+		}
 		const mode = this.options.getFailoverMode()
 		if (mode === "stop") {
 			// Not announced: the user set this deliberately, and repeating their
@@ -145,20 +173,8 @@ export class SdkFailoverCoordinator {
 			return { kind: "disabled" }
 		}
 
-		if (attempt.failedProviderId) {
-			this.exhausted.add(attempt.failedProviderId)
-			// Only throttling earns a cooldown. A provider that was merely
-			// overloaded, or failed for a reason nobody recognised, may well be
-			// fine on the next message, and holding it back would push the user
-			// off their chosen model for longer than the evidence justifies.
-			if ((attempt.kind ?? "rate-limit") === "rate-limit") {
-				this.cooldownUntil.set(
-					attempt.failedProviderId,
-					// The provider's own stated delay wins when it gave one — it
-					// knows its window better than a fixed guess does.
-					this.now() + Math.max(attempt.retryAfterMs ?? 0, RATE_LIMIT_COOLDOWN_MS),
-				)
-			}
+		if (failedProvider) {
+			this.exhausted.add(failedProvider)
 		}
 
 		const config = this.options.getApiConfiguration()
@@ -168,11 +184,11 @@ export class SdkFailoverCoordinator {
 		// resumes — i.e. an infinite retry against the thing that just failed.
 		const active = this.options.getMode() === "plan" ? config.planModeApiProvider : config.actModeApiProvider
 		if (active) {
-			this.exhausted.add(active)
+			this.exhausted.add(toLegacyApiProvider(active))
 		}
 
 		const next = selectNextProvider({
-			failedProviderId: attempt.failedProviderId,
+			failedProviderId: failedProvider,
 			configuredOrder,
 			exhausted: this.exhausted,
 			hasCredentials: (providerId) => this.options.hasCredentials(providerId, config),

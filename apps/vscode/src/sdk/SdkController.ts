@@ -541,6 +541,11 @@ export class Controller {
 			// new user message — the same thing the Retry button does.
 			resumeTurn: () => this.askResponse(),
 			askQuestion: (question, options) => this.interactions.handleAskQuestion(question, options, undefined),
+			onCooldownChanged: () => {
+				void this.postStateToWebview().catch((error) =>
+					Logger.warn("[SdkController] Failed to post provider cooldown:", error),
+				)
+			},
 		})
 		this.compatRepair = new ProviderCompatRepair({
 			waitForPendingRebuilds: async () => {
@@ -2092,6 +2097,7 @@ export class Controller {
 			const minter = this.messageTranslatorState.getMinter()
 			return {
 				...state,
+				providerRetryAt: this.failover.getProviderRetryTimes(),
 				currentTaskItem: this.task?.taskId
 					? processedTaskHistory.find((item) => item.id === this.task?.taskId)
 					: undefined,

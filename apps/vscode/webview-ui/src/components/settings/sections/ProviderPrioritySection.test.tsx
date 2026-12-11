@@ -1,7 +1,7 @@
 import type { ApiProvider } from "@shared/api"
 import { DEFAULT_FAILOVER_ORDER } from "@shared/provider-failover"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { type ExtensionStateContextType, useExtensionState } from "@/context/ExtensionStateContext"
 import { ModelsServiceClient, StateServiceClient } from "@/services/grpc-client"
 import ProviderPrioritySection from "./ProviderPrioritySection"
@@ -16,8 +16,8 @@ vi.mock("@/services/grpc-client", () => ({
 const updateSettings = vi.mocked(StateServiceClient.updateSettings)
 const getProviderFailoverStatus = vi.mocked(ModelsServiceClient.getProviderFailoverStatus)
 
-function setSavedOrder(providerFailoverOrder?: ApiProvider[]) {
-	vi.mocked(useExtensionState).mockReturnValue({ providerFailoverOrder } as ExtensionStateContextType)
+function setSavedOrder(providerFailoverOrder?: ApiProvider[], providerRetryAt?: Record<string, number>) {
+	vi.mocked(useExtensionState).mockReturnValue({ providerFailoverOrder, providerRetryAt } as ExtensionStateContextType)
 }
 
 function openProviderPriority(onOpenApiConfiguration = vi.fn()) {
@@ -30,6 +30,10 @@ describe("Provider Priority fallback order", () => {
 		updateSettings.mockResolvedValue({})
 		getProviderFailoverStatus.mockResolvedValue({ providers: [] })
 		setSavedOrder()
+	})
+
+	afterEach(() => {
+		vi.useRealTimers()
 	})
 
 	it("shows the defaults when the order is unset", async () => {
@@ -80,6 +84,32 @@ describe("Provider Priority fallback order", () => {
 		expect(screen.queryByText("No credentials · skipped")).not.toBeInTheDocument()
 		fireEvent.click(screen.getByRole("button", { name: "Check again" }))
 		expect(await screen.findByText("Credentials found")).toBeInTheDocument()
+	})
+
+	it("counts down a rate limit received while settings are open", async () => {
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+		setSavedOrder(["nvidia"])
+		const openApiConfiguration = vi.fn()
+		const { rerender } = openProviderPriority(openApiConfiguration)
+
+		setSavedOrder(["nvidia"], { nvidia: Date.now() + 150_000 })
+		await act(async () => {
+			rerender(<ProviderPrioritySection onOpenApiConfiguration={openApiConfiguration} renderSectionHeader={() => null} />)
+		})
+		expect(screen.getByText("Rate limited · cooldown ends in 2m 30s")).toBeInTheDocument()
+		act(() => vi.advanceTimersByTime(149_000))
+		expect(screen.getByText("Rate limited · cooldown ends in 1s")).toBeInTheDocument()
+		act(() => vi.advanceTimersByTime(1000))
+		expect(screen.queryByText(/cooldown ends in/)).not.toBeInTheDocument()
+	})
+
+	it("shows a rate-limited provider even when the fallback list is empty", () => {
+		setSavedOrder([], { nvidia: Date.now() + 300_000 })
+		openProviderPriority()
+
+		expect(screen.getByText("Recent rate limits outside the fallback list")).toBeInTheDocument()
+		expect(screen.getByText("nvidia")).toBeInTheDocument()
+		expect(screen.getByText(/cooldown ends in/)).toBeInTheDocument()
 	})
 
 	it("saves an empty order when the last provider is removed and keeps it on reopening settings", async () => {

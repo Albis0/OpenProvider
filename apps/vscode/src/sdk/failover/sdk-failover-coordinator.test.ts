@@ -1,13 +1,16 @@
 import type { ApiConfiguration, ApiProvider } from "@shared/api"
 import type { FailoverMode } from "@shared/provider-failover"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { RATE_LIMIT_COOLDOWN_MS } from "./provider-failover"
 import { SdkFailoverCoordinator } from "./sdk-failover-coordinator"
 
 vi.mock("@/shared/services/Logger", () => ({
 	Logger: { log: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
 }))
 
-function makeCoordinator(overrides: { mode?: FailoverMode; order?: ApiProvider[]; keyed?: string[]; answer?: string } = {}) {
+function makeCoordinator(
+	overrides: { mode?: FailoverMode; order?: ApiProvider[]; keyed?: string[]; answer?: string; now?: () => number } = {},
+) {
 	let config: ApiConfiguration = { actModeApiProvider: "nvidia" } as ApiConfiguration
 	const applyApiConfiguration = vi.fn((next: ApiConfiguration) => {
 		config = next
@@ -16,6 +19,7 @@ function makeCoordinator(overrides: { mode?: FailoverMode; order?: ApiProvider[]
 	const emitMessages = vi.fn()
 	const keyed = overrides.keyed ?? ["gemini", "cerebras", "groq", "openrouter", "nvidia"]
 	const askQuestion = vi.fn(async () => overrides.answer ?? "Switch to groq")
+	const onCooldownChanged = vi.fn()
 
 	const coordinator = new SdkFailoverCoordinator({
 		getFailoverMode: () => overrides.mode ?? "auto",
@@ -29,9 +33,19 @@ function makeCoordinator(overrides: { mode?: FailoverMode; order?: ApiProvider[]
 		waitForPendingRebuilds: async () => {},
 		resumeTurn,
 		askQuestion,
+		now: overrides.now,
+		onCooldownChanged,
 	})
 
-	return { coordinator, applyApiConfiguration, resumeTurn, emitMessages, askQuestion, getConfig: () => config }
+	return {
+		coordinator,
+		applyApiConfiguration,
+		resumeTurn,
+		emitMessages,
+		askQuestion,
+		onCooldownChanged,
+		getConfig: () => config,
+	}
 }
 
 const attempt = (failedProviderId: string | undefined = "nvidia") => ({
@@ -74,14 +88,43 @@ describe("SdkFailoverCoordinator", () => {
 		})
 	})
 
-	it("does nothing in stop mode", async () => {
-		const { coordinator, applyApiConfiguration, resumeTurn } = makeCoordinator({ mode: "stop" })
+	it("records the retry time without switching in stop mode", async () => {
+		const now = 1_000_000
+		const { coordinator, applyApiConfiguration, onCooldownChanged, resumeTurn } = makeCoordinator({
+			mode: "stop",
+			now: () => now,
+		})
 
 		const outcome = await coordinator.handleRateLimit(attempt())
 
 		expect(outcome).toEqual({ kind: "disabled" })
+		expect(coordinator.getProviderRetryTimes()).toEqual({ nvidia: now + RATE_LIMIT_COOLDOWN_MS })
+		expect(onCooldownChanged).toHaveBeenCalledOnce()
 		expect(applyApiConfiguration).not.toHaveBeenCalled()
 		expect(resumeTurn).not.toHaveBeenCalled()
+	})
+
+	it("keeps the longer reported delay across turns and clears it at expiration", async () => {
+		let now = 1_000_000
+		const { coordinator, onCooldownChanged } = makeCoordinator({ mode: "stop", now: () => now })
+		const retryAt = now + 150_000
+		await coordinator.handleRateLimit({ ...attempt("openai-compatible"), retryAfterMs: 150_000 })
+		coordinator.beginTurn()
+		now += 1000
+		await coordinator.handleRateLimit({ ...attempt("openai"), retryAfterMs: 30_000 })
+
+		expect(coordinator.getProviderRetryTimes()).toEqual({ openai: retryAt })
+		expect(onCooldownChanged).toHaveBeenCalledOnce()
+		now = retryAt
+		expect(coordinator.getProviderRetryTimes()).toEqual({})
+	})
+
+	it("leaves the cooldown empty for temporary overload", async () => {
+		const { coordinator, onCooldownChanged } = makeCoordinator({ mode: "stop" })
+		await coordinator.handleRateLimit({ ...attempt(), kind: "overloaded", retryAfterMs: 150_000 })
+
+		expect(coordinator.getProviderRetryTimes()).toEqual({})
+		expect(onCooldownChanged).not.toHaveBeenCalled()
 	})
 
 	it("reports exhaustion when no keyed provider remains", async () => {
@@ -101,6 +144,7 @@ describe("SdkFailoverCoordinator", () => {
 
 		expect(await coordinator.handleRateLimit(attempt())).toEqual({ kind: "disabled" })
 		expect(getConfig().actModeApiProvider).toBe("nvidia")
+		expect(coordinator.getProviderRetryTimes()).toHaveProperty("nvidia")
 		expect(applyApiConfiguration).not.toHaveBeenCalled()
 		expect(askQuestion).not.toHaveBeenCalled()
 		expect(emitMessages).not.toHaveBeenCalled()

@@ -47,6 +47,8 @@ export interface ExtensionState {
 	preferredLanguage?: string
 	providerFailoverMode?: FailoverMode
 	providerFailoverOrder?: ApiProvider[]
+	/** Rate-limit cooldown deadlines by provider ID, in epoch milliseconds. */
+	providerRetryAt?: Record<string, number>
 	mode: Mode
 	clineMessages: ClineMessage[]
 	checkpointRestoreInput?: {

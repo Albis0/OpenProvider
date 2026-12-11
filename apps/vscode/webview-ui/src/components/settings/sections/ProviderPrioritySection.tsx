@@ -1,4 +1,5 @@
 import type { ApiProvider } from "@shared/api"
+import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
 import { Empty } from "@shared/proto/cline/common"
 import { UpdateSettingsRequest } from "@shared/proto/cline/state"
 import { DEFAULT_FAILOVER_ORDER, type FailoverMode } from "@shared/provider-failover"
@@ -42,18 +43,50 @@ function persistMode(mode: FailoverMode): void {
 	})
 }
 
+function CooldownCountdown({ remainingMs }: { remainingMs: number }) {
+	const seconds = Math.ceil(remainingMs / 1000)
+	const hours = Math.floor(seconds / 3600)
+	const minutes = Math.floor((seconds % 3600) / 60)
+	const remainingSeconds = seconds % 60
+	const duration = hours ? `${hours}h ${minutes}m` : minutes ? `${minutes}m ${remainingSeconds}s` : `${remainingSeconds}s`
+	return <div className="text-xs text-description tabular-nums">Rate limited · cooldown ends in {duration}</div>
+}
+
 const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ renderSectionHeader, onOpenApiConfiguration }) => {
-	const { providerFailoverMode, providerFailoverOrder } = useExtensionState()
+	const { providerFailoverMode, providerFailoverOrder, providerRetryAt } = useExtensionState()
 	const { providers } = useProviderListings()
 	const [savingOrder, setSavingOrder] = useState(false)
 	const [saveFailed, setSaveFailed] = useState(false)
 	const [credentialsById, setCredentialsById] = useState<ReadonlyMap<string, boolean>>(new Map())
 	const [credentialsCheckFailed, setCredentialsCheckFailed] = useState(false)
 	const [credentialsRetry, setCredentialsRetry] = useState(0)
+	const [now, setNow] = useState(Date.now)
 
 	const mode: FailoverMode = providerFailoverMode ?? "ask"
 
 	const order = providerFailoverOrder ?? DEFAULT_FAILOVER_ORDER
+	const retryTimes = Object.entries(providerRetryAt ?? {})
+	const lastRetryAt = Math.max(0, ...retryTimes.map(([, retryAt]) => retryAt))
+	useEffect(() => {
+		if (!lastRetryAt) {
+			return
+		}
+		let timer: ReturnType<typeof setTimeout>
+		const tick = () => {
+			const currentTime = Date.now()
+			setNow(currentTime)
+			const remainingMs = lastRetryAt - currentTime
+			if (remainingMs > 0) {
+				timer = setTimeout(tick, Math.min(1000, remainingMs))
+			}
+		}
+		tick()
+		return () => clearTimeout(timer)
+	}, [lastRetryAt])
+	const activeRetryTimes = new Map(retryTimes.filter(([, retryAt]) => retryAt > now))
+	const orderedIds = new Set<string>(order.map(toLegacyApiProvider))
+	const cooldownsOutsideOrder = [...activeRetryTimes].filter(([providerId]) => !orderedIds.has(providerId))
+
 	// State snapshots can recreate the array even when its contents are unchanged.
 	const orderKey = order.length ? JSON.stringify(order) : ""
 	useEffect(() => {
@@ -89,7 +122,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 	const displayNameById = useMemo(() => {
 		const map = new Map<string, string>()
 		for (const provider of providers) {
-			map.set(provider.id, provider.name)
+			map.set(toLegacyApiProvider(provider.id), provider.name)
 		}
 		return map
 	}, [providers])
@@ -174,46 +207,67 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 					<p className="text-xs mt-0 mb-2 text-description">Providers with credentials are tried in order.</p>
 
 					<ul aria-busy={savingOrder} className="list-none p-0 m-0 flex flex-col gap-1" id="provider-failover-order">
-						{order.map((providerId, index) => (
-							<li
-								className="flex items-center gap-2 py-1.5 px-2 rounded-(--radius-surface) border border-hairline hover:bg-surface-hover transition-colors"
-								key={providerId}>
-								<span className="text-xs w-4 text-description">{index + 1}</span>
-								<div className="min-w-0 flex-1">
-									<div className="truncate">{displayNameById.get(providerId) ?? providerId}</div>
-									{credentialsById.has(providerId) && (
-										<div className="text-xs text-description">
-											{credentialsById.get(providerId) ? "Credentials found" : "No credentials · skipped"}
-										</div>
-									)}
-								</div>
-								<button
-									aria-label={`Move ${providerId} up`}
-									className="bg-transparent border-none cursor-pointer text-foreground disabled:opacity-30 disabled:cursor-default p-1"
-									disabled={savingOrder || index === 0}
-									onClick={() => move(index, -1)}
-									type="button">
-									<ChevronUp className="w-4 h-4" />
-								</button>
-								<button
-									aria-label={`Move ${providerId} down`}
-									className="bg-transparent border-none cursor-pointer text-foreground disabled:opacity-30 disabled:cursor-default p-1"
-									disabled={savingOrder || index === order.length - 1}
-									onClick={() => move(index, 1)}
-									type="button">
-									<ChevronDown className="w-4 h-4" />
-								</button>
-								<button
-									aria-label={`Remove ${providerId}`}
-									className="bg-transparent border-none cursor-pointer text-foreground disabled:opacity-30 disabled:cursor-default p-1"
-									disabled={savingOrder}
-									onClick={() => remove(index)}
-									type="button">
-									<X className="w-4 h-4" />
-								</button>
-							</li>
-						))}
+						{order.map((providerId, index) => {
+							const canonicalId = toLegacyApiProvider(providerId)
+							const retryAt = activeRetryTimes.get(canonicalId)
+							return (
+								<li
+									className="flex items-center gap-2 py-1.5 px-2 rounded-(--radius-surface) border border-hairline hover:bg-surface-hover transition-colors"
+									key={providerId}>
+									<span className="text-xs w-4 text-description">{index + 1}</span>
+									<div className="min-w-0 flex-1">
+										<div className="truncate">{displayNameById.get(canonicalId) ?? providerId}</div>
+										{credentialsById.has(providerId) && (
+											<div className="text-xs text-description">
+												{credentialsById.get(providerId)
+													? "Credentials found"
+													: "No credentials · skipped"}
+											</div>
+										)}
+										{retryAt !== undefined && <CooldownCountdown remainingMs={retryAt - now} />}
+									</div>
+									<button
+										aria-label={`Move ${providerId} up`}
+										className="bg-transparent border-none cursor-pointer text-foreground disabled:opacity-30 disabled:cursor-default p-1"
+										disabled={savingOrder || index === 0}
+										onClick={() => move(index, -1)}
+										type="button">
+										<ChevronUp className="w-4 h-4" />
+									</button>
+									<button
+										aria-label={`Move ${providerId} down`}
+										className="bg-transparent border-none cursor-pointer text-foreground disabled:opacity-30 disabled:cursor-default p-1"
+										disabled={savingOrder || index === order.length - 1}
+										onClick={() => move(index, 1)}
+										type="button">
+										<ChevronDown className="w-4 h-4" />
+									</button>
+									<button
+										aria-label={`Remove ${providerId}`}
+										className="bg-transparent border-none cursor-pointer text-foreground disabled:opacity-30 disabled:cursor-default p-1"
+										disabled={savingOrder}
+										onClick={() => remove(index)}
+										type="button">
+										<X className="w-4 h-4" />
+									</button>
+								</li>
+							)
+						})}
 					</ul>
+
+					{cooldownsOutsideOrder.length > 0 && (
+						<div className="mt-3">
+							<div className="font-medium">Recent rate limits outside the fallback list</div>
+							<ul className="list-none p-0 my-1 space-y-1">
+								{cooldownsOutsideOrder.map(([providerId, retryAt]) => (
+									<li key={providerId}>
+										<div>{displayNameById.get(providerId) ?? providerId}</div>
+										<CooldownCountdown remainingMs={retryAt - now} />
+									</li>
+								))}
+							</ul>
+						</div>
+					)}
 
 					{hasMissingCredentials && (
 						<button
