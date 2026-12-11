@@ -31,7 +31,7 @@ This fork removes the parts of Cline that depend on Cline's own hosted account, 
 
 ## Why
 
-Most coding agents assume a single paid API in the background. OpenProvider is built around free-tier providers. In **Settings → Provider Priority**, you can choose whether to ask before switching providers, switch automatically, or stay on the active provider after a rate limit. An empty fallback order stays empty across restarts. Use **Restore default order** to bring back the built-in list.
+Most coding agents assume a single paid API in the background. OpenProvider is built around free-tier providers. In **Settings → Provider Priority**, you can choose whether to ask before switching providers, switch automatically, or stay on the active provider after a rate limit. Each row shows whether OpenProvider found credentials for that provider. An empty fallback order stays empty across restarts. Use **Restore default order** to bring back the built-in list.
 
 The roadmap includes:
 

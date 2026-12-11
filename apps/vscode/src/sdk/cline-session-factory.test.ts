@@ -1,12 +1,13 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import type { CoreSessionConfig } from "@cline/core"
+import type { CoreSessionConfig, ProviderSettings } from "@cline/core"
 import * as LlmsModels from "@cline/llms"
 import type { ApiConfiguration } from "@shared/api"
 import { ApiFormat } from "@shared/proto/cline/models"
 import { Logger } from "@shared/services/Logger"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { getProviderFailoverStatus } from "@/core/controller/models/getProviderFailoverStatus"
 import {
 	buildResumeSessionInput,
 	buildSessionConfig,
@@ -26,7 +27,7 @@ const mocks = vi.hoisted(() => {
 	const providerSettingsManager = {
 		getFilePath: vi.fn(() => path.join(tempDir, "settings", "providers.json")),
 		getLastUsedProviderSettings: vi.fn(() => undefined),
-		getProviderSettings: vi.fn((_providerId?: string) => undefined),
+		getProviderSettings: vi.fn<(providerId?: string) => ProviderSettings | undefined>(() => undefined),
 		saveProviderSettings: vi.fn(),
 	}
 
@@ -375,6 +376,51 @@ describe("buildSessionConfig", () => {
 
 		expect(resolveApiKey("openai", {} as any)).toBe("migrated-openai-compatible-key")
 		expect(mocks.providerSettingsManager.getProviderSettings).toHaveBeenCalledWith("openai-compatible")
+	})
+
+	it("reports key availability for the saved fallback order without returning credentials", async () => {
+		mocks.providerSettingsManager.getProviderSettings.mockImplementation((providerId) =>
+			providerId === "nvidia" ? { provider: "nvidia", apiKey: "nvidia-settings-test-key" } : undefined,
+		)
+		const getApiConfiguration = () => ({ openAiApiKey: "openai-state-test-key" })
+		const response = await getProviderFailoverStatus(
+			{
+				stateManager: {
+					getApiConfiguration,
+					getGlobalSettingsKey: () => ["groq", "openai-compatible", "nvidia"] as const,
+				},
+			},
+			{},
+		)
+
+		expect(response).toEqual({
+			providers: [
+				{ providerId: "groq", hasCredentials: false },
+				{ providerId: "openai-compatible", hasCredentials: true },
+				{ providerId: "nvidia", hasCredentials: true },
+			],
+		})
+	})
+
+	it("preserves the difference between an unset and empty fallback order in credential status", async () => {
+		const getApiConfiguration = () => ({})
+		const fresh = await getProviderFailoverStatus(
+			{ stateManager: { getApiConfiguration, getGlobalSettingsKey: () => undefined } },
+			{},
+		)
+		const emptied = await getProviderFailoverStatus(
+			{ stateManager: { getApiConfiguration, getGlobalSettingsKey: () => [] } },
+			{},
+		)
+
+		expect(fresh.providers.map((provider) => provider.providerId)).toEqual([
+			"gemini",
+			"cerebras",
+			"groq",
+			"openrouter",
+			"nvidia",
+		])
+		expect(emptied.providers).toEqual([])
 	})
 
 	it("starts NVIDIA sessions with the model selected for each mode", async () => {

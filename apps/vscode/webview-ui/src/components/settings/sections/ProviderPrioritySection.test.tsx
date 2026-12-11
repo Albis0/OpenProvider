@@ -1,40 +1,85 @@
 import type { ApiProvider } from "@shared/api"
 import { DEFAULT_FAILOVER_ORDER } from "@shared/provider-failover"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { type ExtensionStateContextType, useExtensionState } from "@/context/ExtensionStateContext"
-import { StateServiceClient } from "@/services/grpc-client"
+import { ModelsServiceClient, StateServiceClient } from "@/services/grpc-client"
 import ProviderPrioritySection from "./ProviderPrioritySection"
 
 vi.mock("@/context/ExtensionStateContext", () => ({ useExtensionState: vi.fn() }))
 vi.mock("@/hooks/useProviderListings", () => ({ useProviderListings: () => ({ providers: [] }) }))
 vi.mock("@/services/grpc-client", () => ({
+	ModelsServiceClient: { getProviderFailoverStatus: vi.fn() },
 	StateServiceClient: { updateSettings: vi.fn() },
 }))
 
 const updateSettings = vi.mocked(StateServiceClient.updateSettings)
+const getProviderFailoverStatus = vi.mocked(ModelsServiceClient.getProviderFailoverStatus)
 
 function setSavedOrder(providerFailoverOrder?: ApiProvider[]) {
 	vi.mocked(useExtensionState).mockReturnValue({ providerFailoverOrder } as ExtensionStateContextType)
 }
 
-function openProviderPriority() {
-	return render(<ProviderPrioritySection renderSectionHeader={() => null} />)
+function openProviderPriority(onOpenApiConfiguration = vi.fn()) {
+	return render(<ProviderPrioritySection onOpenApiConfiguration={onOpenApiConfiguration} renderSectionHeader={() => null} />)
 }
 
 describe("Provider Priority fallback order", () => {
 	beforeEach(() => {
 		vi.clearAllMocks()
 		updateSettings.mockResolvedValue({})
+		getProviderFailoverStatus.mockResolvedValue({ providers: [] })
 		setSavedOrder()
 	})
 
-	it("shows the defaults when the order is unset", () => {
+	it("shows the defaults when the order is unset", async () => {
 		openProviderPriority()
 
 		expect(screen.getAllByRole("listitem")).toHaveLength(DEFAULT_FAILOVER_ORDER.length)
 		expect(screen.queryByRole("button", { name: "Restore default order" })).not.toBeInTheDocument()
 		expect(updateSettings).not.toHaveBeenCalled()
+		await waitFor(() => expect(getProviderFailoverStatus).toHaveBeenCalledOnce())
+	})
+
+	it("shows missing keys, opens API Configuration, and rechecks when reopened", async () => {
+		setSavedOrder(["groq", "nvidia"])
+		getProviderFailoverStatus.mockResolvedValue({
+			providers: [
+				{ providerId: "groq", hasCredentials: false },
+				{ providerId: "nvidia", hasCredentials: true },
+			],
+		})
+		const openApiConfiguration = vi.fn()
+		const { unmount } = openProviderPriority(openApiConfiguration)
+
+		const [groq, nvidia] = screen.getAllByRole("listitem")
+		expect(await within(groq).findByText("No credentials · skipped")).toBeInTheDocument()
+		expect(within(nvidia).getByText("Credentials found")).toBeInTheDocument()
+		fireEvent.click(screen.getByRole("button", { name: "Open API Configuration" }))
+		expect(openApiConfiguration).toHaveBeenCalledOnce()
+
+		unmount()
+		getProviderFailoverStatus.mockResolvedValue({
+			providers: [
+				{ providerId: "groq", hasCredentials: true },
+				{ providerId: "nvidia", hasCredentials: true },
+			],
+		})
+		openProviderPriority(openApiConfiguration)
+		expect(await screen.findAllByText("Credentials found")).toHaveLength(2)
+		expect(screen.queryByRole("button", { name: "Open API Configuration" })).not.toBeInTheDocument()
+	})
+
+	it("keeps credential status unknown after a failed check and retries on request", async () => {
+		setSavedOrder(["nvidia"])
+		getProviderFailoverStatus.mockRejectedValueOnce(new Error("Check failed"))
+		getProviderFailoverStatus.mockResolvedValue({ providers: [{ providerId: "nvidia", hasCredentials: true }] })
+		openProviderPriority()
+
+		expect(await screen.findByRole("status")).toHaveTextContent("Could not check saved credentials")
+		expect(screen.queryByText("No credentials · skipped")).not.toBeInTheDocument()
+		fireEvent.click(screen.getByRole("button", { name: "Check again" }))
+		expect(await screen.findByText("Credentials found")).toBeInTheDocument()
 	})
 
 	it("saves an empty order when the last provider is removed and keeps it on reopening settings", async () => {

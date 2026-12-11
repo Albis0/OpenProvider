@@ -1,17 +1,19 @@
 import type { ApiProvider } from "@shared/api"
+import { Empty } from "@shared/proto/cline/common"
 import { UpdateSettingsRequest } from "@shared/proto/cline/state"
 import { DEFAULT_FAILOVER_ORDER, type FailoverMode } from "@shared/provider-failover"
 import { VSCodeRadio, VSCodeRadioGroup } from "@vscode/webview-ui-toolkit/react"
 import { ChevronDown, ChevronUp, X } from "lucide-react"
-import React, { useMemo, useState } from "react"
+import React, { useEffect, useMemo, useState } from "react"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useProviderListings } from "@/hooks/useProviderListings"
-import { StateServiceClient } from "@/services/grpc-client"
+import { ModelsServiceClient, StateServiceClient } from "@/services/grpc-client"
 import Section from "../Section"
 
 interface ProviderPrioritySectionProps {
 	renderSectionHeader: (tabId: string) => JSX.Element | null
+	onOpenApiConfiguration: () => void
 }
 
 const FREE_PROVIDER_SLOTS = 5
@@ -40,15 +42,44 @@ function persistMode(mode: FailoverMode): void {
 	})
 }
 
-const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ renderSectionHeader }) => {
+const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ renderSectionHeader, onOpenApiConfiguration }) => {
 	const { providerFailoverMode, providerFailoverOrder } = useExtensionState()
 	const { providers } = useProviderListings()
 	const [savingOrder, setSavingOrder] = useState(false)
 	const [saveFailed, setSaveFailed] = useState(false)
+	const [credentialsById, setCredentialsById] = useState<ReadonlyMap<string, boolean>>(new Map())
+	const [credentialsCheckFailed, setCredentialsCheckFailed] = useState(false)
+	const [credentialsRetry, setCredentialsRetry] = useState(0)
 
 	const mode: FailoverMode = providerFailoverMode ?? "ask"
 
 	const order = providerFailoverOrder ?? DEFAULT_FAILOVER_ORDER
+	// State snapshots can recreate the array even when its contents are unchanged.
+	const orderKey = order.length ? JSON.stringify(order) : ""
+	useEffect(() => {
+		setCredentialsCheckFailed(false)
+		if (!orderKey) {
+			setCredentialsById(new Map())
+			return
+		}
+		let cancelled = false
+		ModelsServiceClient.getProviderFailoverStatus(Empty.create())
+			.then(({ providers }) => {
+				if (!cancelled) {
+					setCredentialsById(new Map(providers.map(({ providerId, hasCredentials }) => [providerId, hasCredentials])))
+				}
+			})
+			.catch(() => {
+				if (!cancelled) {
+					setCredentialsById(new Map())
+					setCredentialsCheckFailed(true)
+				}
+			})
+		return () => {
+			cancelled = true
+		}
+	}, [orderKey, credentialsRetry])
+	const hasMissingCredentials = order.some((providerId) => credentialsById.get(providerId) === false)
 	const usesDefaultOrder =
 		order.length === DEFAULT_FAILOVER_ORDER.length &&
 		order.every((provider, index) => provider === DEFAULT_FAILOVER_ORDER[index])
@@ -140,9 +171,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 					<label className="block font-medium mb-1" htmlFor="provider-failover-order">
 						Fallback order
 					</label>
-					<p className="text-xs mt-0 mb-2 text-description">
-						Providers are tried top to bottom. A provider is skipped if you have not saved an API key for it.
-					</p>
+					<p className="text-xs mt-0 mb-2 text-description">Providers with credentials are tried in order.</p>
 
 					<ul aria-busy={savingOrder} className="list-none p-0 m-0 flex flex-col gap-1" id="provider-failover-order">
 						{order.map((providerId, index) => (
@@ -150,7 +179,14 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 								className="flex items-center gap-2 py-1.5 px-2 rounded-(--radius-surface) border border-hairline hover:bg-surface-hover transition-colors"
 								key={providerId}>
 								<span className="text-xs w-4 text-description">{index + 1}</span>
-								<span className="flex-1 truncate">{displayNameById.get(providerId) ?? providerId}</span>
+								<div className="min-w-0 flex-1">
+									<div className="truncate">{displayNameById.get(providerId) ?? providerId}</div>
+									{credentialsById.has(providerId) && (
+										<div className="text-xs text-description">
+											{credentialsById.get(providerId) ? "Credentials found" : "No credentials · skipped"}
+										</div>
+									)}
+								</div>
 								<button
 									aria-label={`Move ${providerId} up`}
 									className="bg-transparent border-none cursor-pointer text-foreground disabled:opacity-30 disabled:cursor-default p-1"
@@ -178,6 +214,26 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 							</li>
 						))}
 					</ul>
+
+					{hasMissingCredentials && (
+						<button
+							className="mt-2 bg-transparent border-none cursor-pointer text-link text-xs p-0 hover:underline"
+							onClick={onOpenApiConfiguration}
+							type="button">
+							Open API Configuration
+						</button>
+					)}
+					{credentialsCheckFailed && (
+						<div className="mt-2 text-xs" role="status">
+							Could not check saved credentials.{" "}
+							<button
+								className="bg-transparent border-none cursor-pointer text-link p-0 hover:underline"
+								onClick={() => setCredentialsRetry((attempt) => attempt + 1)}
+								type="button">
+								Check again
+							</button>
+						</div>
+					)}
 
 					{order.length === 0 && (
 						<p className="text-xs mt-0 mb-0 text-description">

@@ -189,7 +189,7 @@ export class SdkFailoverCoordinator {
 			this.announce(
 				`${attempt.failedProviderId ?? "The provider"} ${describeFailureKind(attempt.kind ?? "rate-limit")}, ` +
 					"but no other provider with an API key is available to switch to. " +
-					"Add a key in Settings → Provider Priority to enable failover.",
+					"Check the fallback order and credentials in Settings → Provider Priority.",
 			)
 			return { kind: "exhausted" }
 		}

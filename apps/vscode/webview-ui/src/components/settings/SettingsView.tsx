@@ -235,6 +235,8 @@ const SettingsView = ({ onDone, targetSection }: SettingsViewProps) => {
 			props.version = version
 		} else if (activeTab === "api-config") {
 			props.initialModelTab = settingsInitialModelTab
+		} else if (activeTab === "provider-priority") {
+			props.onOpenApiConfiguration = () => setActiveTab("api-config")
 		}
 
 		return <Component {...props} />
