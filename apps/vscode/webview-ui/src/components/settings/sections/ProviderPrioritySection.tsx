@@ -1,5 +1,6 @@
 import type { ApiProvider } from "@shared/api"
 import { UpdateSettingsRequest } from "@shared/proto/cline/state"
+import { DEFAULT_FAILOVER_ORDER, type FailoverMode } from "@shared/provider-failover"
 import { VSCodeRadio, VSCodeRadioGroup } from "@vscode/webview-ui-toolkit/react"
 import { ChevronDown, ChevronUp, X } from "lucide-react"
 import React, { useMemo, useState } from "react"
@@ -12,19 +13,6 @@ import Section from "../Section"
 interface ProviderPrioritySectionProps {
 	renderSectionHeader: (tabId: string) => JSX.Element | null
 }
-
-type FailoverMode = "ask" | "auto" | "stop"
-
-/**
- * Free-tier-first starting order, used until the user reorders anything.
- * Mirrors the preference order in `apps/openprovider/src/routing/config.ts`
- * (`suggestConfig`), but is deliberately duplicated rather than imported: that
- * app is a Node CLI with its own bundler, and this is a five-element list.
- *
- * Capped at five because that is the free allotment; see the note rendered
- * under the list.
- */
-const DEFAULT_FAILOVER_ORDER: ApiProvider[] = ["gemini", "cerebras", "groq", "openrouter", "nvidia"]
 
 const FREE_PROVIDER_SLOTS = 5
 
@@ -46,22 +34,6 @@ const MODE_OPTIONS: Array<{ value: FailoverMode; label: string; description: str
 	},
 ]
 
-/**
- * The order is sent as a repeated field plus an explicit "set" flag, because a
- * repeated proto3 field cannot be `optional`: without the flag, clearing the
- * list would be indistinguishable from omitting it from the patch.
- */
-function persistOrder(order: ApiProvider[]): void {
-	StateServiceClient.updateSettings(
-		UpdateSettingsRequest.create({
-			providerFailoverOrder: order,
-			providerFailoverOrderSet: true,
-		}),
-	).catch((error) => {
-		console.error("Failed to update provider failover order:", error)
-	})
-}
-
 function persistMode(mode: FailoverMode): void {
 	StateServiceClient.updateSettings(UpdateSettingsRequest.create({ providerFailoverMode: mode })).catch((error) => {
 		console.error("Failed to update provider failover mode:", error)
@@ -71,22 +43,15 @@ function persistMode(mode: FailoverMode): void {
 const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ renderSectionHeader }) => {
 	const { providerFailoverMode, providerFailoverOrder } = useExtensionState()
 	const { providers } = useProviderListings()
-	const [addSelection, setAddSelection] = useState("")
+	const [savingOrder, setSavingOrder] = useState(false)
+	const [saveFailed, setSaveFailed] = useState(false)
 
 	const mode: FailoverMode = providerFailoverMode ?? "ask"
 
-	// A stored empty list is ambiguous: it is the value both before the user has
-	// ever touched this screen and after they deliberately remove every entry.
-	// Once anything is persisted from here, treat empty as the real answer —
-	// otherwise removing the last row would silently restore all five defaults.
-	const [hasEdited, setHasEdited] = useState(false)
-
-	const order = useMemo<ApiProvider[]>(() => {
-		if (providerFailoverOrder?.length) {
-			return providerFailoverOrder
-		}
-		return hasEdited ? [] : DEFAULT_FAILOVER_ORDER
-	}, [providerFailoverOrder, hasEdited])
+	const order = providerFailoverOrder ?? DEFAULT_FAILOVER_ORDER
+	const usesDefaultOrder =
+		order.length === DEFAULT_FAILOVER_ORDER.length &&
+		order.every((provider, index) => provider === DEFAULT_FAILOVER_ORDER[index])
 
 	// The catalog is the source of display names; ids the catalog does not know
 	// still render (by id) rather than silently disappearing from the user's list.
@@ -107,11 +72,20 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 
 	const atFreeLimit = order.length >= FREE_PROVIDER_SLOTS
 
-	// Single mutation path, so the "user has touched this" flag is set in exactly
-	// one place.
-	const commit = (next: ApiProvider[]) => {
-		setHasEdited(true)
-		persistOrder(next)
+	const commit = (next: readonly ApiProvider[]) => {
+		setSavingOrder(true)
+		setSaveFailed(false)
+		void StateServiceClient.updateSettings(
+			UpdateSettingsRequest.create({
+				providerFailoverOrder: [...next],
+				providerFailoverOrderSet: true,
+			}),
+		)
+			.catch((error) => {
+				console.error("Failed to update provider failover order:", error)
+				setSaveFailed(true)
+			})
+			.finally(() => setSavingOrder(false))
 	}
 
 	const move = (index: number, direction: -1 | 1) => {
@@ -133,10 +107,6 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 			return
 		}
 		commit([...order, providerId as ApiProvider])
-		// Reset the trigger back to its placeholder; the list itself is the
-		// record of what was chosen, so the select should not stay "stuck" on
-		// the last pick.
-		setAddSelection("")
 	}
 
 	return (
@@ -151,7 +121,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 						id="provider-failover-mode"
 						onChange={(event) => {
 							const value = (event.target as HTMLInputElement | null)?.value
-							if (value === "ask" || value === "auto" || value === "stop") {
+							if (value !== mode && (value === "ask" || value === "auto" || value === "stop")) {
 								persistMode(value)
 							}
 						}}
@@ -174,7 +144,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 						Providers are tried top to bottom. A provider is skipped if you have not saved an API key for it.
 					</p>
 
-					<ul className="list-none p-0 m-0 flex flex-col gap-1" id="provider-failover-order">
+					<ul aria-busy={savingOrder} className="list-none p-0 m-0 flex flex-col gap-1" id="provider-failover-order">
 						{order.map((providerId, index) => (
 							<li
 								className="flex items-center gap-2 py-1.5 px-2 rounded-(--radius-surface) border border-hairline hover:bg-surface-hover transition-colors"
@@ -184,7 +154,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 								<button
 									aria-label={`Move ${providerId} up`}
 									className="bg-transparent border-none cursor-pointer text-foreground disabled:opacity-30 disabled:cursor-default p-1"
-									disabled={index === 0}
+									disabled={savingOrder || index === 0}
 									onClick={() => move(index, -1)}
 									type="button">
 									<ChevronUp className="w-4 h-4" />
@@ -192,14 +162,15 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 								<button
 									aria-label={`Move ${providerId} down`}
 									className="bg-transparent border-none cursor-pointer text-foreground disabled:opacity-30 disabled:cursor-default p-1"
-									disabled={index === order.length - 1}
+									disabled={savingOrder || index === order.length - 1}
 									onClick={() => move(index, 1)}
 									type="button">
 									<ChevronDown className="w-4 h-4" />
 								</button>
 								<button
 									aria-label={`Remove ${providerId}`}
-									className="bg-transparent border-none cursor-pointer text-foreground p-1"
+									className="bg-transparent border-none cursor-pointer text-foreground disabled:opacity-30 disabled:cursor-default p-1"
+									disabled={savingOrder}
 									onClick={() => remove(index)}
 									type="button">
 									<X className="w-4 h-4" />
@@ -210,12 +181,15 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 
 					{order.length === 0 && (
 						<p className="text-xs mt-0 mb-0 text-description">
-							The list is empty — nothing will be tried after the active provider.
+							The list is empty. OpenProvider will stay on the active provider.
 						</p>
 					)}
 
 					<div className="mt-2 flex items-center gap-2">
-						<Select disabled={atFreeLimit || addableProviders.length === 0} onValueChange={add} value={addSelection}>
+						<Select
+							disabled={savingOrder || atFreeLimit || addableProviders.length === 0}
+							onValueChange={add}
+							value="">
 							<SelectTrigger className="w-full" size="sm">
 								<SelectValue placeholder={atFreeLimit ? "All free slots used" : "Add a provider…"} />
 							</SelectTrigger>
@@ -229,9 +203,20 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 						</Select>
 					</div>
 
-					<p className="text-xs mt-2 mb-0 opacity-60">
-						{order.length} of {FREE_PROVIDER_SLOTS} free slots used. More slots — coming soon.
-					</p>
+					{!usesDefaultOrder && (
+						<button
+							className="mt-2 bg-transparent border-none cursor-pointer text-link text-xs p-0 hover:underline disabled:opacity-50 disabled:cursor-default"
+							disabled={savingOrder}
+							onClick={() => commit(DEFAULT_FAILOVER_ORDER)}
+							type="button">
+							Restore default order
+						</button>
+					)}
+					{saveFailed && (
+						<p className="text-xs mt-2 mb-0" role="alert">
+							Could not save the fallback order. Try again.
+						</p>
+					)}
 				</div>
 
 				<p className="text-xs mt-4 mb-0 text-description">

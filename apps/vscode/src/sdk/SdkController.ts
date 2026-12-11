@@ -517,7 +517,7 @@ export class Controller {
 		})
 		this.failover = new SdkFailoverCoordinator({
 			getFailoverMode: () => this.stateManager.getGlobalSettingsKey("providerFailoverMode") ?? "ask",
-			getFailoverOrder: () => this.stateManager.getGlobalSettingsKey("providerFailoverOrder") ?? [],
+			getFailoverOrder: () => this.stateManager.getGlobalSettingsKey("providerFailoverOrder"),
 			getMode: () => (this.stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"),
 			getApiConfiguration: () => this.stateManager.getApiConfiguration(),
 			applyApiConfiguration: (next, previous) => {

@@ -8,19 +8,15 @@
  */
 import type { ApiConfiguration, ApiProvider } from "@shared/api"
 import type { ClineMessage } from "@shared/ExtensionMessage"
+import type { FailoverMode } from "@shared/provider-failover"
 import type { Mode } from "@shared/storage/types"
 import { Logger } from "@/shared/services/Logger"
 import { describeFailureKind, type FailureKind } from "./failure-classifier"
-import {
-	buildProviderSwitchPatch,
-	type FailoverMode,
-	RATE_LIMIT_COOLDOWN_MS,
-	selectNextProvider,
-} from "./provider-failover"
+import { buildProviderSwitchPatch, RATE_LIMIT_COOLDOWN_MS, selectNextProvider } from "./provider-failover"
 
 export interface SdkFailoverCoordinatorOptions {
 	getFailoverMode: () => FailoverMode
-	getFailoverOrder: () => readonly ApiProvider[]
+	getFailoverOrder: () => readonly ApiProvider[] | undefined
 	getMode: () => Mode
 	getApiConfiguration: () => ApiConfiguration
 	/** Persists the config and triggers the provider-change session restart. */
@@ -143,6 +139,11 @@ export class SdkFailoverCoordinator {
 			Logger.log("[Failover] skipped — mode is 'stop'")
 			return { kind: "disabled" }
 		}
+		const configuredOrder = this.options.getFailoverOrder()
+		if (configuredOrder?.length === 0) {
+			Logger.log("[Failover] skipped because the fallback order is empty")
+			return { kind: "disabled" }
+		}
 
 		if (attempt.failedProviderId) {
 			this.exhausted.add(attempt.failedProviderId)
@@ -172,7 +173,7 @@ export class SdkFailoverCoordinator {
 
 		const next = selectNextProvider({
 			failedProviderId: attempt.failedProviderId,
-			configuredOrder: this.options.getFailoverOrder(),
+			configuredOrder,
 			exhausted: this.exhausted,
 			hasCredentials: (providerId) => this.options.hasCredentials(providerId, config),
 			cooldownUntil: this.cooldownUntil,

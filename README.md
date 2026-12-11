@@ -31,13 +31,12 @@ This fork removes the parts of Cline that depend on Cline's own hosted account, 
 
 ## Why
 
-Most coding agents assume a single paid API in the background. OpenProvider is built around free-tier providers instead, so cost isn't the reason you can't try it. The project's direction is toward:
+Most coding agents assume a single paid API in the background. OpenProvider is built around free-tier providers. In **Settings → Provider Priority**, you can choose whether to ask before switching providers, switch automatically, or stay on the active provider after a rate limit. An empty fallback order stays empty across restarts. Use **Restore default order** to bring back the built-in list.
+
+The roadmap includes:
 
 - **Live quota visibility** — see how much of a provider's free quota is left, right in the sidebar.
-- **Ask before switching** — when a provider is rate-limited, you decide whether to switch, not the agent.
 - **Same model, different provider** — a clear UI distinction between switching models and switching who's hosting the same model.
-
-These are direction, not shipped features yet.
 
 ## Getting started
 

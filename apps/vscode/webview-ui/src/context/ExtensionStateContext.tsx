@@ -275,7 +275,6 @@ export const ExtensionStateContextProvider: React.FC<{
 		browserSettings: DEFAULT_BROWSER_SETTINGS,
 		preferredLanguage: "English",
 		providerFailoverMode: "ask",
-		providerFailoverOrder: [],
 		mode: "act",
 		platform: DEFAULT_PLATFORM,
 		environment: Environment.production,

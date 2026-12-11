@@ -14,6 +14,7 @@ import { HistoryItem } from "@shared/HistoryItem"
 import { DEFAULT_MCP_DISPLAY_MODE, McpDisplayMode } from "@shared/McpDisplayMode"
 import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
 import { WorkspaceRoot } from "@shared/multi-root/types"
+import type { FailoverMode } from "@shared/provider-failover"
 import { GlobalInstructionsFile } from "@shared/remote-config/schema"
 import { Mode } from "@shared/storage/types"
 import { TelemetrySetting } from "@shared/TelemetrySetting"
@@ -283,13 +284,9 @@ const USER_SETTINGS_FIELDS = {
 	subagentsEnabled: { default: false as boolean },
 	worktreesEnabled: { default: false as boolean },
 	preferredLanguage: { default: "English" as string },
-	// Provider Priority settings tab: user-defined failover order + mode.
-	// "stop" (not "off") intentionally matches apps/openprovider's SwitchPolicy
-	// type so the trigger logic added later needs no translation layer.
-	// An empty order means "user has not customized it"; the UI falls back to a
-	// built-in default list rather than treating it as "no failover".
-	providerFailoverMode: { default: "ask" as "ask" | "auto" | "stop" },
-	providerFailoverOrder: { default: [] as ApiProvider[] },
+	// An unset order uses the built-in defaults. An empty array disables fallback.
+	providerFailoverMode: { default: "ask" as FailoverMode },
+	providerFailoverOrder: { default: undefined as ApiProvider[] | undefined },
 	mode: { default: "act" as Mode },
 	focusChainSettings: { default: DEFAULT_FOCUS_CHAIN_SETTINGS as FocusChainSettings },
 	backgroundEditEnabled: { default: false as boolean },

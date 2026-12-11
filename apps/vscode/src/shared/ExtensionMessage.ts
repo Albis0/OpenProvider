@@ -13,6 +13,7 @@ import { HistoryItem } from "./HistoryItem"
 import { McpDisplayMode } from "./McpDisplayMode"
 import { ClineMessageModelInfo } from "./messages"
 import { OnboardingModelGroup } from "./proto/cline/state"
+import type { FailoverMode } from "./provider-failover"
 import { Mode } from "./storage/types"
 import { TelemetrySetting } from "./TelemetrySetting"
 import { UserInfo } from "./UserInfo"
@@ -44,7 +45,7 @@ export interface ExtensionState {
 	browserSettings: BrowserSettings
 	remoteBrowserHost?: string
 	preferredLanguage?: string
-	providerFailoverMode?: "ask" | "auto" | "stop"
+	providerFailoverMode?: FailoverMode
 	providerFailoverOrder?: ApiProvider[]
 	mode: Mode
 	clineMessages: ClineMessage[]

@@ -1,6 +1,6 @@
 import type { ApiConfiguration, ApiProvider } from "@shared/api"
+import type { FailoverMode } from "@shared/provider-failover"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { FailoverMode } from "./provider-failover"
 import { SdkFailoverCoordinator } from "./sdk-failover-coordinator"
 
 vi.mock("@/shared/services/Logger", () => ({
@@ -90,6 +90,20 @@ describe("SdkFailoverCoordinator", () => {
 		const outcome = await coordinator.handleRateLimit(attempt())
 
 		expect(outcome).toEqual({ kind: "exhausted" })
+		expect(resumeTurn).not.toHaveBeenCalled()
+	})
+
+	it.each(["ask", "auto"] as const)("keeps the active provider when the saved order is empty in %s mode", async (mode) => {
+		const { coordinator, applyApiConfiguration, askQuestion, emitMessages, resumeTurn, getConfig } = makeCoordinator({
+			mode,
+			order: [],
+		})
+
+		expect(await coordinator.handleRateLimit(attempt())).toEqual({ kind: "disabled" })
+		expect(getConfig().actModeApiProvider).toBe("nvidia")
+		expect(applyApiConfiguration).not.toHaveBeenCalled()
+		expect(askQuestion).not.toHaveBeenCalled()
+		expect(emitMessages).not.toHaveBeenCalled()
 		expect(resumeTurn).not.toHaveBeenCalled()
 	})
 

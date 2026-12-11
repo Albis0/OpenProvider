@@ -1,6 +1,12 @@
+import { mkdtempSync, rmdirSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { ApiProvider } from "@shared/api"
+import { DEFAULT_FAILOVER_ORDER } from "@shared/provider-failover"
+import { ClineFileStorage } from "@shared/storage/ClineFileStorage"
 import { describe, expect, it } from "vitest"
-import { buildProviderSwitchPatch, DEFAULT_FAILOVER_ORDER, selectNextProvider } from "./provider-failover"
+import { readGlobalStateFromStorage } from "@/core/storage/utils/state-helpers"
+import { buildProviderSwitchPatch, selectNextProvider } from "./provider-failover"
 import { parseRetryDelay, summarizeError } from "./rate-limit"
 
 const allKeyed = () => true
@@ -8,7 +14,6 @@ const allKeyed = () => true
 function select(overrides: Partial<Parameters<typeof selectNextProvider>[0]> = {}) {
 	return selectNextProvider({
 		failedProviderId: undefined,
-		configuredOrder: [],
 		exhausted: new Set(),
 		hasCredentials: allKeyed,
 		...overrides,
@@ -66,8 +71,22 @@ describe("selectNextProvider", () => {
 		).toBeUndefined()
 	})
 
-	it("falls back to the default order when none is configured", () => {
-		expect(select()).toBe(DEFAULT_FAILOVER_ORDER[0])
+	it("uses defaults for a fresh install and preserves an empty order loaded from disk", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "openprovider-failover-order-"))
+		const settingsPath = join(directory, "globalState.json")
+		try {
+			const storage = new ClineFileStorage(settingsPath)
+			const fresh = await readGlobalStateFromStorage(storage)
+			expect(select({ configuredOrder: fresh.providerFailoverOrder })).toBe(DEFAULT_FAILOVER_ORDER[0])
+
+			await storage.setBatch({ providerFailoverOrder: [] })
+			const reopened = await readGlobalStateFromStorage(new ClineFileStorage(settingsPath))
+			expect(reopened.providerFailoverOrder).toEqual([])
+			expect(select({ configuredOrder: reopened.providerFailoverOrder })).toBeUndefined()
+		} finally {
+			rmSync(settingsPath, { force: true })
+			rmdirSync(directory)
+		}
 	})
 
 	// `openai-compatible` and `openai` are the same provider spelled two ways;
