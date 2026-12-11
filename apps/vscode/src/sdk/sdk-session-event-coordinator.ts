@@ -31,20 +31,22 @@ type AgentFailureTelemetry = Pick<ProviderFailureTelemetry, "sessionId" | "error
  * Matched against the failure text rather than by message type alone, so an
  * unrelated tool error in the same batch is still the user's to see.
  */
-function isFailureSurface(message: ClineMessage, failureText: string | undefined): boolean {
-	if (!failureText) {
-		return false
-	}
+function isFailureSurface(message: ClineMessage, failureTexts: ReadonlySet<string>): boolean {
 	if (message.type === "say" && message.say === "error") {
-		return message.text === failureText
+		return message.text !== undefined && failureTexts.has(message.text)
 	}
 	if (message.type === "ask" && message.ask === "api_req_failed") {
-		return message.text?.includes(failureText) ?? false
+		return message.text !== undefined && failureTexts.has(message.text)
 	}
-	if (message.type === "say" && message.say === "api_req_started") {
+	if (message.type === "say" && message.say === "api_req_started" && message.text) {
 		// Only the row that carries this failure; a normal request row for the
 		// same turn must survive, or the transcript loses its request history.
-		return message.text?.includes("streamingFailedMessage") === true && message.text.includes(failureText)
+		try {
+			const { streamingFailedMessage } = JSON.parse(message.text) as ClineApiReqInfo
+			return streamingFailedMessage !== undefined && failureTexts.has(streamingFailedMessage)
+		} catch {
+			return false
+		}
 	}
 	return false
 }
@@ -65,6 +67,7 @@ export interface SdkSessionEventCoordinatorOptions {
 	 * error. Optional for tests.
 	 */
 	setTurnPhase?: (phase: TurnPhase, anchorTs?: number) => void
+	getTurnPhase?: () => TurnPhase
 	captureProviderApiError?: (event: ProviderFailureTelemetry) => void
 	beginProviderFailureTelemetryTurn?: () => void
 	/**
@@ -126,6 +129,9 @@ export class SdkSessionEventCoordinator {
 			// here — the reply arrives over the webview's gRPC channel, not
 			// through this event stream, so it cannot deadlock on itself.
 			const switched = await this.handleProviderFailure(agentFailure.error, event.payload.sessionId)
+			if (this.options.sessions.getActiveSession() !== activeSession) {
+				return
+			}
 			if (switched) {
 				// The task is alive on another provider, so the dead-end error is
 				// dropped and the turn is not closed.
@@ -137,8 +143,18 @@ export class SdkSessionEventCoordinator {
 				// first — as this did at first — left the user looking at a failed
 				// request and a Retry button for a turn that had already moved on
 				// and was still running. Measured on Gemini, 2026-08-09.
-				const failureText = typeof agentFailure.error === "string" ? agentFailure.error : undefined
-				result.messages = result.messages.filter((message) => !isFailureSurface(message, failureText))
+				const failureTexts = new Set<string>()
+				const error = agentFailure.error
+				const rawText = error instanceof Error ? error.message : typeof error === "string" ? error : undefined
+				if (rawText !== undefined) {
+					failureTexts.add(rawText)
+				}
+				for (const message of result.messages) {
+					if (message.type === "ask" && message.ask === "api_req_failed" && message.text !== undefined) {
+						failureTexts.add(message.text)
+					}
+				}
+				result.messages = result.messages.filter((message) => !isFailureSurface(message, failureTexts))
 				result.turnComplete = false
 			}
 		}
@@ -165,18 +181,19 @@ export class SdkSessionEventCoordinator {
 
 		if (activeSession) {
 			if (result.sessionEnded || result.turnComplete) {
+				const failedAsk = result.messages.find((message) => message.type === "ask" && message.ask === "api_req_failed")
 				// Authoritative UI phase at turn end. If the completion tool was used this turn
 				// the phase is "completed" (green box + Start New Task); otherwise the agent
 				// simply stopped and is waiting for the user ("awaiting_followup"). Error turns
 				// are surfaced as the error phase. The webview reads this, not the array tail.
 				//
-				// EXCEPTION: if the session is already not running, this turn-complete is a
-				// straggler from a turn that was cancelled (cancelTask already set phase
-				// "resumable" and aborted). Overwriting it here would clobber "resumable" with
-				// "awaiting_followup"/"completed" and the footer would lose the Resume Task button
-				// (showing the scroll-arrow default instead), so the cancel-set phase is preserved.
-				if (!activeSession.isRunning) {
+				// The send promise can settle while the user answers a failover prompt.
+				// Keep the Retry state when they decline and preserve Resume after cancellation.
+				const wasCancelled = this.options.getTurnPhase?.() === "resumable"
+				if (wasCancelled || (!failedAsk && !activeSession.isRunning)) {
 					Logger.debug("[SdkController] turn-complete straggler after cancel; preserving resumable phase")
+				} else if (failedAsk) {
+					this.options.setTurnPhase?.("error", failedAsk.ts)
 				} else if (this.options.messageTranslatorState.wasAttemptCompletionSeen()) {
 					this.options.setTurnPhase?.("completed")
 				} else {

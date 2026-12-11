@@ -879,7 +879,7 @@ export const ChatRowContent = memo(
 								<div className="flex items-center gap-2">
 									<TriangleAlertIcon className="size-3 shrink-0 text-warning" />
 									<span className="text-base font-semibold text-foreground">
-										{switched ? "Rate limit — provider switched" : "Rate limit — no switch made"}
+										{switched ? "Provider switched" : "Provider switch unavailable"}
 									</span>
 								</div>
 								{switched && (
@@ -894,7 +894,9 @@ export const ChatRowContent = memo(
 										<span className="text-descriptionForeground">now answering</span>
 									</div>
 								)}
-								{summary && <div className="mt-1.5 break-words pl-5 text-sm text-descriptionForeground">{summary}</div>}
+								{summary && (
+									<div className="mt-1.5 break-words pl-5 text-sm text-descriptionForeground">{summary}</div>
+								)}
 							</div>
 						)
 					}

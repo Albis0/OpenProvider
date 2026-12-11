@@ -22,7 +22,7 @@ function select(overrides: Partial<Parameters<typeof selectNextProvider>[0]> = {
 
 describe("selectNextProvider", () => {
 	it("returns the first configured provider", () => {
-		expect(select({ configuredOrder: ["groq", "nvidia"] as ApiProvider[] })).toBe("groq")
+		expect(select({ configuredOrder: ["groq", "nvidia"] })).toEqual({ kind: "ready", provider: "groq" })
 	})
 
 	it("skips the provider that just failed", () => {
@@ -31,7 +31,7 @@ describe("selectNextProvider", () => {
 				configuredOrder: ["groq", "nvidia"] as ApiProvider[],
 				failedProviderId: "groq",
 			}),
-		).toBe("nvidia")
+		).toEqual({ kind: "ready", provider: "nvidia" })
 	})
 
 	it("skips providers already exhausted this turn", () => {
@@ -41,7 +41,7 @@ describe("selectNextProvider", () => {
 				failedProviderId: "groq",
 				exhausted: new Set(["nvidia"]),
 			}),
-		).toBe("gemini")
+		).toEqual({ kind: "ready", provider: "gemini" })
 	})
 
 	it("skips providers with no credentials", () => {
@@ -50,25 +50,25 @@ describe("selectNextProvider", () => {
 				configuredOrder: ["groq", "nvidia"] as ApiProvider[],
 				hasCredentials: (id) => id === "nvidia",
 			}),
-		).toBe("nvidia")
+		).toEqual({ kind: "ready", provider: "nvidia" })
 	})
 
-	it("returns undefined when every candidate is filtered out", () => {
+	it("reports unavailable when every candidate is filtered out", () => {
 		expect(
 			select({
 				configuredOrder: ["groq"] as ApiProvider[],
 				failedProviderId: "groq",
 			}),
-		).toBeUndefined()
+		).toEqual({ kind: "unavailable" })
 	})
 
-	it("returns undefined when nothing has credentials", () => {
+	it("reports unavailable when nothing has credentials", () => {
 		expect(
 			select({
 				configuredOrder: ["groq", "nvidia"] as ApiProvider[],
 				hasCredentials: () => false,
 			}),
-		).toBeUndefined()
+		).toEqual({ kind: "unavailable" })
 	})
 
 	it("uses defaults for a fresh install and preserves an empty order loaded from disk", async () => {
@@ -77,12 +77,15 @@ describe("selectNextProvider", () => {
 		try {
 			const storage = new ClineFileStorage(settingsPath)
 			const fresh = await readGlobalStateFromStorage(storage)
-			expect(select({ configuredOrder: fresh.providerFailoverOrder })).toBe(DEFAULT_FAILOVER_ORDER[0])
+			expect(select({ configuredOrder: fresh.providerFailoverOrder })).toEqual({
+				kind: "ready",
+				provider: DEFAULT_FAILOVER_ORDER[0],
+			})
 
 			await storage.setBatch({ providerFailoverOrder: [] })
 			const reopened = await readGlobalStateFromStorage(new ClineFileStorage(settingsPath))
 			expect(reopened.providerFailoverOrder).toEqual([])
-			expect(select({ configuredOrder: reopened.providerFailoverOrder })).toBeUndefined()
+			expect(select({ configuredOrder: reopened.providerFailoverOrder })).toEqual({ kind: "unavailable" })
 		} finally {
 			rmSync(settingsPath, { force: true })
 			rmdirSync(directory)
@@ -98,7 +101,22 @@ describe("selectNextProvider", () => {
 				configuredOrder: ["openai", "nvidia"] as ApiProvider[],
 				failedProviderId: "openai-compatible",
 			}),
-		).toBe("nvidia")
+		).toEqual({ kind: "ready", provider: "nvidia" })
+	})
+
+	it("does not count the active provider or a provider without credentials as a cooling backup", () => {
+		expect(
+			select({
+				configuredOrder: ["openai", "nvidia"],
+				activeProviderId: "openai",
+				cooldownUntil: new Map([
+					["openai", 120],
+					["nvidia", 150],
+				]),
+				hasCredentials: (id) => id === "openai",
+				now: () => 100,
+			}),
+		).toEqual({ kind: "unavailable" })
 	})
 })
 

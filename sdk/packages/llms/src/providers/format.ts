@@ -1,3 +1,5 @@
+import type { AgentProviderErrorDetails } from "@cline/shared";
+
 export function extractErrorMessage(error: unknown): string {
 	// Generic SDK wrappers carry no signal of their own — when present we prefer
 	// the underlying cause/detail (e.g. AI SDK's AI_NoOutputGeneratedError).
@@ -124,4 +126,59 @@ export function extractErrorMessage(error: unknown): string {
 	}
 
 	return String(error);
+}
+
+export function formatProviderStreamError(error: unknown): {
+	error: string;
+	providerError?: AgentProviderErrorDetails;
+} {
+	const message = extractErrorMessage(error);
+	const providerError: AgentProviderErrorDetails = {};
+	const visited = new Set<object>();
+
+	// An SDK retry wrapper exposes the final HTTP error as lastError.
+	while (typeof error === "object" && error !== null && !visited.has(error)) {
+		visited.add(error);
+		const record = error as Record<string, unknown>;
+		const statusCode = record.statusCode ?? record.status;
+		if (typeof statusCode === "number" && Number.isInteger(statusCode)) {
+			providerError.statusCode ??= statusCode;
+		}
+		providerError.retryAfterMs ??= parseRetryAfterHeader(
+			record.responseHeaders,
+		);
+		error = record.lastError ?? record.cause;
+	}
+
+	if (
+		providerError.statusCode === undefined &&
+		providerError.retryAfterMs === undefined
+	) {
+		return { error: message };
+	}
+	return { error: message, providerError };
+}
+
+function parseRetryAfterHeader(headers: unknown): number | undefined {
+	if (typeof headers !== "object" || headers === null) {
+		return undefined;
+	}
+	const header =
+		headers instanceof Headers
+			? headers.get("retry-after")
+			: Object.entries(headers).find(
+					([name]) => name.toLowerCase() === "retry-after",
+				)?.[1];
+	if (typeof header !== "string") {
+		return undefined;
+	}
+	const value = header.trim();
+	const delay = /^\d+(?:\.\d+)?$/.test(value)
+		? Number(value) * 1000
+		: /^[a-z]{3}/i.test(value)
+			? Math.max(0, Date.parse(value) - Date.now())
+			: Number.NaN;
+	return Number.isSafeInteger(Math.round(delay))
+		? Math.round(delay)
+		: undefined;
 }

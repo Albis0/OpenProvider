@@ -639,16 +639,13 @@ export class AgentRuntime {
 					iteration: this.state.iteration,
 				});
 
-				const { message, finishReason } = await this.generateAssistantMessage();
+				const { message, finishReason, streamError } =
+					await this.generateAssistantMessage();
 				if (finishReason === "aborted") {
 					throw this.normalizeAbortError();
 				}
 				if (message.content.length === 0) {
-					throw new Error(
-						finishReason === "error"
-							? (this.state.lastError ?? "Model stream failed")
-							: "Model returned empty response",
-					);
+					throw streamError ?? new Error("Model returned empty response");
 				}
 				const toolCalls = message.content.filter(
 					(part: AgentMessagePart): part is AgentToolCallPart =>
@@ -673,8 +670,8 @@ export class AgentRuntime {
 				if (finishReason === "max-tokens" && toolCalls.length === 0) {
 					throw new Error(MAX_TOKENS_INCOMPLETE_TURN_MESSAGE);
 				}
-				if (finishReason === "error" && toolCalls.length === 0) {
-					throw new Error(this.state.lastError ?? "Model stream failed");
+				if (streamError && toolCalls.length === 0) {
+					throw streamError;
 				}
 				this.state.pendingToolCalls = toolCalls.map((part) => part.toolCallId);
 
@@ -811,6 +808,7 @@ export class AgentRuntime {
 	private async generateAssistantMessage(): Promise<{
 		message: AgentMessage;
 		finishReason: AgentModelFinishReason;
+		streamError?: Error;
 	}> {
 		const usageBeforeModel = cloneUsage(this.state.usage);
 		const modelRequestMetadata = omitUndefinedValues({
@@ -907,6 +905,7 @@ export class AgentRuntime {
 		> = [];
 		let nextToolIndex = 0;
 		let finishReason: AgentModelFinishReason = "stop";
+		let streamError: Error | undefined;
 		let accumulatedText = "";
 		let accumulatedReasoning = "";
 
@@ -1009,6 +1008,13 @@ export class AgentRuntime {
 					if (event.error) {
 						this.state.lastError = event.error;
 					}
+					streamError =
+						event.reason === "error"
+							? Object.assign(
+									new Error(this.state.lastError ?? "Model stream failed"),
+									event.providerError,
+								)
+							: undefined;
 					break;
 				}
 			}
@@ -1073,7 +1079,7 @@ export class AgentRuntime {
 			this.applyStopControl(control);
 		}
 
-		return { message, finishReason };
+		return { message, finishReason, streamError };
 	}
 
 	private async *openTaskLifecycleStream(

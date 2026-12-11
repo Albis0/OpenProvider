@@ -17,7 +17,7 @@ import type { Mode } from "@shared/storage/types"
 import { toLegacyApiProvider } from "@/shared/model-catalog/provider-helpers"
 
 /**
- * How long a rate-limited provider is passed over on later turns.
+ * Default cooldown when a rate-limited provider supplies no retry timing.
  *
  * The `exhausted` set only lives for one turn, so without this the very next
  * message walks straight back onto the provider whose quota just ran out and
@@ -30,6 +30,8 @@ export const RATE_LIMIT_COOLDOWN_MS = 120_000
 export interface FailoverCandidateInput {
 	/** The provider that just failed. */
 	failedProviderId: string | undefined
+	/** The currently selected provider, which can differ from a stale failure ID. */
+	activeProviderId?: ApiProvider
 	/** An omitted order uses the defaults. An empty order has no candidates. */
 	configuredOrder?: readonly ApiProvider[]
 	/** Providers already tried and rate limited during this same turn. */
@@ -45,40 +47,33 @@ export interface FailoverCandidateInput {
 	now?: () => number
 }
 
-/**
- * The next provider to try, or undefined when there is nothing left.
- *
- * Skips, in order: the provider that just failed, anything already exhausted
- * this turn, and anything without credentials — a switch to a provider with no
- * key would fail instantly and look like a bug.
- */
-export function selectNextProvider(input: FailoverCandidateInput): ApiProvider | undefined {
+type FailoverCandidate = { kind: "ready"; provider: ApiProvider } | { kind: "cooling" | "unavailable" }
+
+/** Finds the first eligible provider and distinguishes cooling backups from an exhausted order. */
+export function selectNextProvider(input: FailoverCandidateInput): FailoverCandidate {
 	const order = input.configuredOrder ?? DEFAULT_FAILOVER_ORDER
 	const failed = input.failedProviderId ? toLegacyApiProvider(input.failedProviderId) : undefined
+	const active = input.activeProviderId ? toLegacyApiProvider(input.activeProviderId) : undefined
 	const now = (input.now ?? Date.now)()
 
-	const cooling: ApiProvider[] = []
+	let hasCoolingBackup = false
 
 	for (const candidate of order) {
 		const normalized = toLegacyApiProvider(candidate)
-		if (normalized === failed || input.exhausted.has(normalized)) {
-			continue
-		}
-		if (!input.hasCredentials(normalized)) {
+		if (normalized === failed || normalized === active || !input.hasCredentials(normalized)) {
 			continue
 		}
 		const until = input.cooldownUntil?.get(normalized)
 		if (until !== undefined && until > now) {
-			// Recently rate limited. Held back rather than dropped: if nothing
-			// else is usable, a provider that might have recovered still beats
-			// failing the task outright.
-			cooling.push(candidate)
+			hasCoolingBackup = true
 			continue
 		}
-		return candidate
+		if (!input.exhausted.has(normalized)) {
+			return { kind: "ready", provider: candidate }
+		}
 	}
 
-	return cooling[0]
+	return { kind: hasCoolingBackup ? "cooling" : "unavailable" }
 }
 
 /**

@@ -36,12 +36,7 @@ interface Harness {
 }
 
 function makeHarness(
-	options: {
-		mode?: "ask" | "auto" | "stop"
-		order?: ApiProvider[]
-		withKeys?: string[]
-		answer?: string
-	} = {},
+	options: { mode?: "ask" | "auto" | "stop"; order?: ApiProvider[]; withKeys?: string[]; answer?: string } = {},
 ): Harness {
 	const withKeys = options.withKeys ?? ["nvidia", "groq", "gemini"]
 	let config: ApiConfiguration = { actModeApiProvider: "nvidia" } as ApiConfiguration
@@ -127,9 +122,7 @@ describe("failover chain, from a real provider error", () => {
 	it("tells the user, with both provider ids as data", async () => {
 		await harness.fail(new Error(NVIDIA_RATE_LIMIT), "nvidia")
 
-		expect(bannerPayloads(harness.messages)).toEqual([
-			{ from: "nvidia", to: "groq", summary: NVIDIA_RATE_LIMIT },
-		])
+		expect(bannerPayloads(harness.messages)).toEqual([{ from: "nvidia", to: "groq", summary: NVIDIA_RATE_LIMIT }])
 	})
 
 	it("walks down the chain as each provider gives out", async () => {
@@ -210,7 +203,7 @@ describe("failover chain, from a real provider error", () => {
 			expect(harness.config().actModeApiProvider).toBe("nvidia")
 		})
 
-		it("prefers a cooling provider over failing the task outright", async () => {
+		it("stops when the only fallback is cooling and reports why", async () => {
 			const pair = makeHarness({ withKeys: ["nvidia", "groq"], order: ["nvidia", "groq"] as ApiProvider[] })
 			pair.coordinator.beginTurn()
 
@@ -218,11 +211,23 @@ describe("failover chain, from a real provider error", () => {
 			expect(pair.config().actModeApiProvider).toBe("groq")
 
 			pair.coordinator.beginTurn()
-			await pair.fail(new Error(NVIDIA_RATE_LIMIT), "groq")
+			const switched = await pair.fail(new Error(NVIDIA_RATE_LIMIT), "groq")
 
-			// nvidia is still cooling, but it is the only candidate left, and a
-			// provider that might have recovered beats stopping.
-			expect(pair.config().actModeApiProvider).toBe("nvidia")
+			expect(switched).toBe(false)
+			expect(pair.config().actModeApiProvider).toBe("groq")
+			expect(pair.resumed()).toBe(1)
+			expect(bannerPayloads(pair.messages).at(-1)?.summary).toMatch(/still cooling down/)
+		})
+
+		it("honors the provider's reported delay in both the countdown and fallback", async () => {
+			const error = Object.assign(new Error("Request rejected"), { statusCode: 429, retryAfterMs: 30_000 })
+			expect(await harness.fail(error, "nvidia")).toBe(true)
+			expect(harness.coordinator.getProviderRetryTimes()).toEqual({ nvidia: 1_030_000 })
+
+			harness.setNow(1_030_000)
+			harness.coordinator.beginTurn()
+			expect(await harness.fail(new Error(NVIDIA_RATE_LIMIT), "groq")).toBe(true)
+			expect(harness.config().actModeApiProvider).toBe("nvidia")
 		})
 	})
 

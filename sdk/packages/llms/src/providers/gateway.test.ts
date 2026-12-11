@@ -762,7 +762,58 @@ describe("sdk-gateway", () => {
 			type: "finish",
 			reason: "error",
 			error: "Instructions are required",
+			providerError: { statusCode: 400 },
 		});
+	});
+
+	it.each([
+		["30", 30_000],
+		["Sat, 12 Dec 2026 10:02:00 GMT", 120_000],
+		["Sat, 12 Dec 2026 09:59:00 GMT", 0],
+		["n/a", undefined],
+	])("carries only status and retry timing out of a nested provider error (%s)", async (retryAfter, delay) => {
+		const clock = vi
+			.spyOn(Date, "now")
+			.mockReturnValue(Date.UTC(2026, 11, 12, 10));
+		try {
+			const apiError = Object.assign(new Error("Request rejected"), {
+				statusCode: 429,
+				responseHeaders: { "Retry-After": retryAfter, "set-cookie": "ignored" },
+			});
+			streamTextSpy.mockImplementation(({ onError }) => {
+				const retryError = Object.assign(
+					new Error("Last error: Request rejected"),
+					{ lastError: apiError },
+				);
+				onError({ error: retryError });
+				return {
+					fullStream: makeFailingStreamParts(new Error("No output generated")),
+				};
+			});
+			const gateway = createGateway({
+				providerConfigs: [{ providerId: "openai-native", apiKey: "test" }],
+			});
+
+			const events = await collect(
+				await gateway.stream({
+					providerId: "openai-native",
+					modelId: "gpt-5-mini",
+					messages: baseMessages,
+				}),
+			);
+
+			expect(events.at(-1)).toEqual({
+				type: "finish",
+				reason: "error",
+				error: "Last error: Request rejected",
+				providerError: {
+					statusCode: 429,
+					...(delay === undefined ? {} : { retryAfterMs: delay }),
+				},
+			});
+		} finally {
+			clock.mockRestore();
+		}
 	});
 
 	it("passes user file blocks through as text content", async () => {

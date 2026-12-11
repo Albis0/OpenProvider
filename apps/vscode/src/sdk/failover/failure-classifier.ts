@@ -230,7 +230,11 @@ function firstLine(message: string): string {
 export function classifyFailure(input: ClassifyInput): FailureClassification {
 	const message = extractMessage(input.error)
 	const summary = firstLine(message) || "Provider request failed"
-	const retryAfterMs = parseRetryDelay(message)
+	const reportedDelay = (input.error as { retryAfterMs?: unknown } | null | undefined)?.retryAfterMs
+	const retryAfterMs =
+		typeof reportedDelay === "number" && Number.isFinite(reportedDelay) && reportedDelay >= 0
+			? reportedDelay
+			: parseRetryDelay(message)
 
 	const terminate = (): FailureClassification => ({
 		kind: "not-failover-worthy",

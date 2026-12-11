@@ -1973,6 +1973,35 @@ describe("AgentRuntime", () => {
 		expect(toolMessages[1]?.content[0]).toMatchObject({ toolName: "fast" });
 	});
 
+	it("keeps provider retry timing on the run failure after partially streamed text", async () => {
+		const model = new ScriptedModel([
+			() => [
+				{ type: "text-delta", text: "Partial answer" },
+				{
+					type: "finish",
+					reason: "error",
+					error: "Request rejected",
+					providerError: { statusCode: 429, retryAfterMs: 15_000 },
+				},
+			],
+		]);
+		const runtime = new AgentRuntime({ model });
+		const onEvent = vi.fn();
+		runtime.subscribe(onEvent);
+
+		const result = await runtime.run("Test");
+
+		expect(result.status).toBe("failed");
+		expect(result.error).toMatchObject({
+			message: "Request rejected",
+			statusCode: 429,
+			retryAfterMs: 15_000,
+		});
+		expect(onEvent).toHaveBeenCalledWith(
+			expect.objectContaining({ type: "run-failed", error: result.error }),
+		);
+	});
+
 	it("captures events, logger calls, telemetry, and failed tool runs", async () => {
 		const telemetry = {
 			capture: vi.fn(),

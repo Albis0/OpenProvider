@@ -6,6 +6,7 @@ import { DEFAULT_FAILOVER_ORDER, type FailoverMode } from "@shared/provider-fail
 import { VSCodeRadio, VSCodeRadioGroup } from "@vscode/webview-ui-toolkit/react"
 import { ChevronDown, ChevronUp, X } from "lucide-react"
 import React, { useEffect, useMemo, useState } from "react"
+import { ProviderCooldown, useCooldownClock } from "@/components/chat/ProviderCooldown"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useProviderListings } from "@/hooks/useProviderListings"
@@ -43,15 +44,6 @@ function persistMode(mode: FailoverMode): void {
 	})
 }
 
-function CooldownCountdown({ remainingMs }: { remainingMs: number }) {
-	const seconds = Math.ceil(remainingMs / 1000)
-	const hours = Math.floor(seconds / 3600)
-	const minutes = Math.floor((seconds % 3600) / 60)
-	const remainingSeconds = seconds % 60
-	const duration = hours ? `${hours}h ${minutes}m` : minutes ? `${minutes}m ${remainingSeconds}s` : `${remainingSeconds}s`
-	return <div className="text-xs text-description tabular-nums">Rate limited · cooldown ends in {duration}</div>
-}
-
 const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ renderSectionHeader, onOpenApiConfiguration }) => {
 	const { providerFailoverMode, providerFailoverOrder, providerRetryAt } = useExtensionState()
 	const { providers } = useProviderListings()
@@ -60,29 +52,13 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 	const [credentialsById, setCredentialsById] = useState<ReadonlyMap<string, boolean>>(new Map())
 	const [credentialsCheckFailed, setCredentialsCheckFailed] = useState(false)
 	const [credentialsRetry, setCredentialsRetry] = useState(0)
-	const [now, setNow] = useState(Date.now)
 
 	const mode: FailoverMode = providerFailoverMode ?? "ask"
 
 	const order = providerFailoverOrder ?? DEFAULT_FAILOVER_ORDER
 	const retryTimes = Object.entries(providerRetryAt ?? {})
 	const lastRetryAt = Math.max(0, ...retryTimes.map(([, retryAt]) => retryAt))
-	useEffect(() => {
-		if (!lastRetryAt) {
-			return
-		}
-		let timer: ReturnType<typeof setTimeout>
-		const tick = () => {
-			const currentTime = Date.now()
-			setNow(currentTime)
-			const remainingMs = lastRetryAt - currentTime
-			if (remainingMs > 0) {
-				timer = setTimeout(tick, Math.min(1000, remainingMs))
-			}
-		}
-		tick()
-		return () => clearTimeout(timer)
-	}, [lastRetryAt])
+	const now = useCooldownClock(lastRetryAt || undefined)
 	const activeRetryTimes = new Map(retryTimes.filter(([, retryAt]) => retryAt > now))
 	const orderedIds = new Set<string>(order.map(toLegacyApiProvider))
 	const cooldownsOutsideOrder = [...activeRetryTimes].filter(([providerId]) => !orderedIds.has(providerId))
@@ -224,7 +200,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 													: "No credentials · skipped"}
 											</div>
 										)}
-										{retryAt !== undefined && <CooldownCountdown remainingMs={retryAt - now} />}
+										{retryAt !== undefined && <ProviderCooldown remainingMs={retryAt - now} />}
 									</div>
 									<button
 										aria-label={`Move ${providerId} up`}
@@ -262,7 +238,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 								{cooldownsOutsideOrder.map(([providerId, retryAt]) => (
 									<li key={providerId}>
 										<div>{displayNameById.get(providerId) ?? providerId}</div>
-										<CooldownCountdown remainingMs={retryAt - now} />
+										<ProviderCooldown remainingMs={retryAt - now} />
 									</li>
 								))}
 							</ul>

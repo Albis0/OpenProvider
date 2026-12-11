@@ -1,5 +1,5 @@
 import type { CoreSessionEvent } from "@cline/core"
-import type { ClineMessage } from "@shared/ExtensionMessage"
+import type { ClineMessage, TurnPhase } from "@shared/ExtensionMessage"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { MessageTranslatorState } from "./message-translator"
 import { PROVIDER_FAILURE_ERROR_TYPE, PROVIDER_FAILURE_PHASE } from "./provider-failure-telemetry"
@@ -374,6 +374,26 @@ describe("SdkSessionEventCoordinator", () => {
 			expect(options.messages.appendAndEmit).not.toHaveBeenCalled()
 		})
 
+		it("clears a structured Error and its serialized retry message when switching", async () => {
+			const raw = 'Request "rejected"\nRetry later'
+			const error = Object.assign(new Error(raw), { statusCode: 429, retryAfterMs: 30_000 })
+			const payload = JSON.stringify({ message: raw, providerId: "nvidia" })
+			const messages = failureMessages(payload)
+			messages[0].text = raw
+			const { coordinator, options } = makeCoordinator({
+				handleProviderFailure: async () => true,
+				translation: { messages, sessionEnded: false, turnComplete: true },
+			})
+
+			await coordinator.handleSessionEvent({
+				type: "agent_event",
+				payload: { sessionId: "session-123", event: { type: "error", error, recoverable: false, iteration: 1 } },
+			})
+
+			expect(options.messages.appendAndEmit).not.toHaveBeenCalled()
+			expect(options.setTurnPhase).not.toHaveBeenCalled()
+		})
+
 		it("keeps the turn open so the retry on the new provider can run", async () => {
 			const { coordinator, options } = makeCoordinator({
 				handleProviderFailure: async () => true,
@@ -411,6 +431,30 @@ describe("SdkSessionEventCoordinator", () => {
 			await coordinator.handleSessionEvent(errorEvent)
 
 			expect(options.messages.appendAndEmit).toHaveBeenCalledWith(messages, expect.anything())
+			expect(options.setTurnPhase).toHaveBeenCalledWith("error", 3)
+		})
+
+		it.each([
+			["awaiting_followup", true],
+			["resumable", false],
+		] as const)("handles a settled send with a pending failure in phase %s", async (phase, showsRetry) => {
+			const activeSession = makeActiveSession()
+			const { coordinator, options } = makeCoordinator({
+				activeSession,
+				getTurnPhase: () => phase,
+				handleProviderFailure: async () => {
+					activeSession.isRunning = false
+					return false
+				},
+				translation: { messages: failureMessages(RATE_LIMIT), sessionEnded: false, turnComplete: true },
+			})
+			await coordinator.handleSessionEvent(errorEvent)
+
+			if (showsRetry) {
+				expect(options.setTurnPhase).toHaveBeenCalledWith("error", 3)
+			} else {
+				expect(options.setTurnPhase).not.toHaveBeenCalled()
+			}
 		})
 
 		it("surfaces the error when failover throws", async () => {
@@ -454,6 +498,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		getTask: vi.fn(() => input.task),
 		postStateToWebview: vi.fn().mockResolvedValue(undefined),
 		setTurnPhase: vi.fn(),
+		getTurnPhase: input.getTurnPhase,
 		captureProviderApiError: vi.fn(),
 		beginProviderFailureTelemetryTurn: vi.fn(),
 		translateSessionEvent: vi.fn(() => input.translation ?? { messages: [], sessionEnded: false, turnComplete: false }),
@@ -493,6 +538,7 @@ function makeActiveSession(input: Partial<{ isRunning: boolean }> = {}) {
 interface MakeCoordinatorInput {
 	activeSession: ReturnType<typeof makeActiveSession>
 	task: { taskId: string }
+	getTurnPhase: () => TurnPhase
 	isClineFreeModel: () => Promise<boolean>
 	handleProviderFailure: (failure: { error: unknown; sessionId: string }) => Promise<boolean>
 	translation: {

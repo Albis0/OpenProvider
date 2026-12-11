@@ -1,8 +1,10 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
+import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
 import type { Mode } from "@shared/storage/types"
 import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
 import type React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { ProviderCooldown, useCooldownClock } from "@/components/chat/ProviderCooldown"
 import { useExtensionState } from "../../../../../context/ExtensionStateContext"
 import { ButtonActionType, getButtonConfigFromState } from "../../shared/buttonConfig"
 import type { ChatState, MessageHandlers } from "../../types/chatTypes"
@@ -20,7 +22,7 @@ interface ActionButtonsProps {
  */
 export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, chatState, mode, messageHandlers }) => {
 	const { inputValue, selectedImages, selectedFiles, setSendingDisabled } = chatState
-	const { turnState, foregroundCommandRunning } = useExtensionState()
+	const { apiConfiguration, turnState, foregroundCommandRunning, providerRetryAt } = useExtensionState()
 
 	// Tracks the ask the user last acted on. Clicking a footer button latches this so the
 	// buttons disable immediately (and survive the trailing bookkeeping re-renders before the
@@ -43,6 +45,10 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 	const buttonConfig = useMemo(() => {
 		return getButtonConfigFromState(messages, turnState, mode, foregroundCommandRunning)
 	}, [messages, turnState, mode, foregroundCommandRunning])
+	const activeProvider = mode === "plan" ? apiConfiguration?.planModeApiProvider : apiConfiguration?.actModeApiProvider
+	const provider = activeProvider ? toLegacyApiProvider(activeProvider) : undefined
+	const retryAt = task && provider && buttonConfig.primaryAction === "retry" ? providerRetryAt?.[provider] : undefined
+	const now = useCooldownClock(retryAt)
 
 	// Identity of the ask that currently owns the footer buttons. The button config objects are
 	// shared singletons (e.g. BUTTON_CONFIGS.tool_approve), so two consecutive identical asks
@@ -128,25 +134,28 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 	const opacity = canInteract || isStreaming ? 1 : 0.5
 
 	return (
-		<div className="flex px-3.5" style={{ opacity }}>
-			{primaryText && primaryAction && (
-				<VSCodeButton
-					appearance="primary"
-					className={secondaryText ? "flex-1 mr-[6px]" : "flex-2"}
-					disabled={!canInteract}
-					onClick={() => handleActionClick(primaryAction, inputValue, selectedImages, selectedFiles)}>
-					{primaryText}
-				</VSCodeButton>
-			)}
-			{secondaryText && secondaryAction && (
-				<VSCodeButton
-					appearance="secondary"
-					className={primaryText ? "flex-1" : "flex-2"}
-					disabled={!canInteract}
-					onClick={() => handleActionClick(secondaryAction, inputValue, selectedImages, selectedFiles)}>
-					{secondaryText}
-				</VSCodeButton>
-			)}
+		<div className="flex flex-col gap-1 px-3.5" style={{ opacity }}>
+			{retryAt !== undefined && <ProviderCooldown providerId={provider} remainingMs={retryAt - now} />}
+			<div className="flex">
+				{primaryText && primaryAction && (
+					<VSCodeButton
+						appearance="primary"
+						className={secondaryText ? "flex-1 mr-[6px]" : "flex-2"}
+						disabled={!canInteract}
+						onClick={() => handleActionClick(primaryAction, inputValue, selectedImages, selectedFiles)}>
+						{primaryText}
+					</VSCodeButton>
+				)}
+				{secondaryText && secondaryAction && (
+					<VSCodeButton
+						appearance="secondary"
+						className={primaryText ? "flex-1" : "flex-2"}
+						disabled={!canInteract}
+						onClick={() => handleActionClick(secondaryAction, inputValue, selectedImages, selectedFiles)}>
+						{secondaryText}
+					</VSCodeButton>
+				)}
+			</div>
 		</div>
 	)
 }

@@ -17,7 +17,7 @@ import {
 } from "@cline/shared";
 import { type CallSettings, jsonSchema, NoSuchToolError, streamText } from "ai";
 import { nanoid } from "nanoid";
-import { extractErrorMessage } from "./format";
+import { extractErrorMessage, formatProviderStreamError } from "./format";
 import {
 	isAnthropicCompatibleModel,
 	isCerebrasProvider,
@@ -52,6 +52,7 @@ interface GatewayNormalizedUsage {
 	totalCost?: number;
 }
 type ProviderModuleKind = AiSdkProviderOptionsTarget;
+type ProviderStreamError = ReturnType<typeof formatProviderStreamError>;
 
 export function buildAiSdkStreamConfig(
 	request: GatewayStreamRequest,
@@ -910,12 +911,12 @@ async function* emitAiSdkEvents(
 	request: GatewayStreamRequest,
 	context: GatewayProviderContext,
 	pricingValue?: unknown,
-	capturedError?: { current: string | undefined },
+	capturedError: { current?: ProviderStreamError } = {},
 ): AsyncIterable<AgentModelEvent> {
 	let sawToolCalls = false;
 	const emittedToolCallIds = new Set<string>();
 	let finishReason: unknown;
-	let streamError: string | undefined;
+	let streamError: ProviderStreamError | undefined;
 	let finishUsage: unknown;
 	let finishProviderMetadata: unknown;
 
@@ -1025,7 +1026,7 @@ async function* emitAiSdkEvents(
 
 				if (part.type === "error") {
 					streamError =
-						capturedError?.current ?? extractErrorMessage(part.error);
+						capturedError.current ?? formatProviderStreamError(part.error);
 					break;
 				}
 
@@ -1042,7 +1043,7 @@ async function* emitAiSdkEvents(
 	} catch (error) {
 		// Prefer the real provider error from onError over the generic
 		// NoOutputGeneratedError the AI SDK throws when 0 steps are recorded.
-		streamError = capturedError?.current ?? extractErrorMessage(error);
+		streamError = capturedError.current ?? formatProviderStreamError(error);
 	}
 
 	// Prefer stream.usage (has raw cost data) over finish part usage.
@@ -1057,7 +1058,7 @@ async function* emitAiSdkEvents(
 			usageToEmit = await stream.usage;
 		} catch (error) {
 			if (!streamError) {
-				streamError = capturedError?.current ?? extractErrorMessage(error);
+				streamError = capturedError.current ?? formatProviderStreamError(error);
 			}
 			usageToEmit = finishUsage;
 			metadataToUse = finishProviderMetadata;
@@ -1077,7 +1078,10 @@ async function* emitAiSdkEvents(
 	yield {
 		type: "finish",
 		reason: streamError ? "error" : mapFinishReason(finishReason, sawToolCalls),
-		error: streamError,
+		error: streamError?.error,
+		...(streamError?.providerError && {
+			providerError: streamError.providerError,
+		}),
 	};
 }
 
@@ -1159,9 +1163,7 @@ function createAiSdkProvider(kind: ProviderModuleKind): GatewayProviderFactory {
 		async *stream(request, context) {
 			const log = context.logger;
 			let stream: AiSdkStreamResult | undefined;
-			const capturedError: { current: string | undefined } = {
-				current: undefined,
-			};
+			const capturedError: { current?: ProviderStreamError } = {};
 			try {
 				const provider = await createProviderModule(
 					kind,
@@ -1222,8 +1224,8 @@ function createAiSdkProvider(kind: ProviderModuleKind): GatewayProviderFactory {
 					providerOptions,
 					...requestConfig,
 					onError: ({ error: streamError }) => {
-						const msg = extractErrorMessage(streamError);
-						capturedError.current = msg;
+						const failure = formatProviderStreamError(streamError);
+						capturedError.current = failure;
 						if (log?.error) {
 							log.error("[ai-sdk] stream error", {
 								providerId: request.providerId,
@@ -1231,7 +1233,7 @@ function createAiSdkProvider(kind: ProviderModuleKind): GatewayProviderFactory {
 								severity: "error",
 							});
 						} else if (log) {
-							log.log(`[ai-sdk] stream error: ${msg}`, {
+							log.log(`[ai-sdk] stream error: ${failure.error}`, {
 								providerId: request.providerId,
 								severity: "error",
 							});
@@ -1268,7 +1270,8 @@ function createAiSdkProvider(kind: ProviderModuleKind): GatewayProviderFactory {
 				suppressDanglingStreamPromises(stream);
 				// Prefer the real provider error captured in onError over the generic
 				// NoOutputGeneratedError that the AI SDK throws when 0 steps are recorded.
-				const msg = capturedError.current ?? extractErrorMessage(error);
+				const failure =
+					capturedError.current ?? formatProviderStreamError(error);
 				if (log?.error) {
 					log.error("[ai-sdk] provider error", {
 						providerId: request.providerId,
@@ -1276,7 +1279,7 @@ function createAiSdkProvider(kind: ProviderModuleKind): GatewayProviderFactory {
 						severity: "error",
 					});
 				} else if (log) {
-					log.log(`[ai-sdk] provider error: ${msg}`, {
+					log.log(`[ai-sdk] provider error: ${failure.error}`, {
 						providerId: request.providerId,
 						severity: "error",
 					});
@@ -1296,7 +1299,7 @@ function createAiSdkProvider(kind: ProviderModuleKind): GatewayProviderFactory {
 				yield {
 					type: "finish",
 					reason: "error",
-					error: msg,
+					...failure,
 				};
 			}
 		},

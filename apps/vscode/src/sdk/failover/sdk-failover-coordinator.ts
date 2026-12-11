@@ -117,8 +117,11 @@ export class SdkFailoverCoordinator {
 	}
 
 	private recordCooldown(providerId: string, retryAfterMs?: number): void {
-		const reportedDelay = Number.isFinite(retryAfterMs) ? (retryAfterMs ?? 0) : 0
-		const retryAt = this.now() + Math.max(reportedDelay, RATE_LIMIT_COOLDOWN_MS)
+		const delay =
+			retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs >= 0
+				? retryAfterMs
+				: RATE_LIMIT_COOLDOWN_MS
+		const retryAt = this.now() + delay
 		const previousRetryAt = this.cooldownUntil.get(providerId)
 		if (previousRetryAt === undefined || retryAt > previousRetryAt) {
 			this.cooldownUntil.set(providerId, retryAt)
@@ -189,6 +192,7 @@ export class SdkFailoverCoordinator {
 
 		const next = selectNextProvider({
 			failedProviderId: failedProvider,
+			activeProviderId: active,
 			configuredOrder,
 			exhausted: this.exhausted,
 			hasCredentials: (providerId) => this.options.hasCredentials(providerId, config),
@@ -196,26 +200,23 @@ export class SdkFailoverCoordinator {
 			now: () => this.now(),
 		})
 
-		if (!next) {
-			// Said out loud on purpose. A silent no-op here is indistinguishable
-			// from a broken failover engine — which is exactly how a dead code
-			// path went unnoticed until someone read the source. The user needs
-			// to know the difference between "nothing to switch to" and "the
-			// feature is not working".
+		if (next.kind !== "ready") {
+			const reason =
+				next.kind === "cooling"
+					? "the remaining fallback providers with credentials are still cooling down. See their retry times in Settings → Provider Priority."
+					: "no other provider with credentials is available to switch to. Check the fallback order and credentials in Settings → Provider Priority."
 			this.announce(
-				`${attempt.failedProviderId ?? "The provider"} ${describeFailureKind(attempt.kind ?? "rate-limit")}, ` +
-					"but no other provider with an API key is available to switch to. " +
-					"Check the fallback order and credentials in Settings → Provider Priority.",
+				`${attempt.failedProviderId ?? "The provider"} ${describeFailureKind(attempt.kind ?? "rate-limit")}, but ${reason}`,
 			)
 			return { kind: "exhausted" }
 		}
 
-		if (mode === "ask" && !(await this.confirmSwitch(next, attempt))) {
+		if (mode === "ask" && !(await this.confirmSwitch(next.provider, attempt))) {
 			return { kind: "declined" }
 		}
 
-		await this.switchTo(next, attempt)
-		return { kind: "switched", to: next }
+		await this.switchTo(next.provider, attempt)
+		return { kind: "switched", to: next.provider }
 	}
 
 	/**

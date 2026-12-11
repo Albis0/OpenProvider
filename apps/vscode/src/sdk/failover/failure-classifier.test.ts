@@ -161,6 +161,15 @@ describe("classifyFailure", () => {
 	})
 
 	describe("retry delay", () => {
+		it("uses structured retry timing ahead of the provider message", () => {
+			const error = Object.assign(new Error("Try again in 1 minute"), { statusCode: 429, retryAfterMs: 15_000 })
+			expect(classifyFailure({ error })).toMatchObject({
+				kind: "rate-limit",
+				signal: "http-status",
+				retryAfterMs: 15_000,
+			})
+		})
+
 		it("carries the provider's stated delay through", () => {
 			const result = classifyFailure({ error: new Error("Rate limit reached. Please try again in 30 seconds") })
 			expect(result.retryAfterMs).toBe(30_000)

@@ -229,6 +229,11 @@ export type AgentModelFinishReason =
 	| "aborted"
 	| "error";
 
+export interface AgentProviderErrorDetails {
+	statusCode?: number;
+	retryAfterMs?: number;
+}
+
 export type AgentModelEvent =
 	| { type: "text-delta"; text: string }
 	| {
@@ -254,6 +259,7 @@ export type AgentModelEvent =
 			type: "finish";
 			reason: AgentModelFinishReason;
 			error?: string;
+			providerError?: AgentProviderErrorDetails;
 	  };
 
 export interface AgentModel {

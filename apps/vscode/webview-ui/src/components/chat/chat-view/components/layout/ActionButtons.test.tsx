@@ -1,5 +1,5 @@
 import type { ClineMessage, TurnState } from "@shared/ExtensionMessage"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { describe, expect, it, vi } from "vitest"
 import type { ChatState, MessageHandlers } from "../../types/chatTypes"
@@ -15,8 +15,13 @@ vi.mock("@vscode/webview-ui-toolkit/react", () => ({
 }))
 
 const mockTurnState = vi.fn<() => TurnState | undefined>(() => undefined)
+const mockCooldownState = vi.fn<() => { providerRetryAt?: Record<string, number> }>(() => ({}))
 vi.mock("../../../../../context/ExtensionStateContext", () => ({
-	useExtensionState: () => ({ turnState: mockTurnState() }),
+	useExtensionState: () => ({
+		turnState: mockTurnState(),
+		apiConfiguration: { planModeApiProvider: "gemini", actModeApiProvider: "nvidia" },
+		...mockCooldownState(),
+	}),
 }))
 
 function fileApprovalAsk(ts: number, path: string): ClineMessage {
@@ -42,6 +47,37 @@ function makeChatState(): ChatState {
 }
 
 describe("ActionButtons", () => {
+	it("shows a live countdown beside Retry for the provider in the active mode", () => {
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+		try {
+			mockTurnState.mockReturnValue({ phase: "error", anchorTs: 2 })
+			mockCooldownState.mockReturnValue({
+				providerRetryAt: { gemini: Date.now() + 90_000, nvidia: Date.now() + 2_000 },
+			})
+			const task: ClineMessage = { ts: 1, type: "say", say: "task" }
+			const failed: ClineMessage = { ts: 2, type: "ask", ask: "api_req_failed" }
+			const props = {
+				chatState: makeChatState(),
+				messageHandlers: { executeButtonAction: vi.fn() } as unknown as MessageHandlers,
+				messages: [task, failed],
+				task,
+			}
+			const { rerender } = render(<ActionButtons {...props} mode="act" />)
+			expect(screen.getByText("nvidia is rate limited · cooldown ends in 2s")).toBeInTheDocument()
+			expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled()
+
+			act(() => vi.advanceTimersByTime(2000))
+			expect(screen.queryByText(/cooldown ends in/)).not.toBeInTheDocument()
+
+			rerender(<ActionButtons {...props} mode="plan" />)
+			expect(screen.getByText("gemini is rate limited · cooldown ends in 1m 28s")).toBeInTheDocument()
+		} finally {
+			mockCooldownState.mockReset()
+			mockTurnState.mockReset()
+			vi.useRealTimers()
+		}
+	})
+
 	it("does not render a scroll button when there are no action buttons", () => {
 		mockTurnState.mockReturnValue(undefined)
 		const task: ClineMessage = {
