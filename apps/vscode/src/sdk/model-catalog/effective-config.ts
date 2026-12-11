@@ -50,6 +50,7 @@ const apiKeyFields: Partial<Record<string, keyof ApiConfiguration>> = {
 	sambanova: "sambanovaApiKey",
 	cerebras: "cerebrasApiKey",
 	groq: "groqApiKey",
+	nvidia: "nvidiaApiKey",
 	baseten: "basetenApiKey",
 	"huawei-cloud-maas": "huaweiCloudMaasApiKey",
 	dify: "difyApiKey",

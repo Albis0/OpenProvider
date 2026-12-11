@@ -90,6 +90,24 @@ describe("resolveModelInfo", () => {
 		expect(catalog.resolveModels).not.toHaveBeenCalled()
 	})
 
+	it("uses the requested mode's saved selection when no model ID is provided", async () => {
+		const { resolveModelInfo } = await import("../resolveModelInfo")
+		const providerId = parseProviderId("nvidia")
+		const store = makeStore({ providerId })
+		vi.mocked(store.readSelection).mockImplementation((_, mode) => ({
+			providerId,
+			modelId: mode === "plan" ? "plan-model" : "act-model",
+			modelInfo: { supportsPromptCache: false },
+		}))
+		const catalog = makeCatalog()
+
+		const response = await resolveModelInfo(makeController(store, catalog), { providerId: "nvidia", mode: "plan" })
+
+		expect(response.modelId).toBe("plan-model")
+		expect(response.source).toBe("committed-selection")
+		expect(store.readSelection).toHaveBeenCalledExactlyOnceWith(providerId, "plan")
+	})
+
 	it("returns sdk-known-models from a populated catalog peek", async () => {
 		const { resolveModelInfo } = await import("../resolveModelInfo")
 		const store = makeStore({ providerId: parseProviderId("deepseek") })

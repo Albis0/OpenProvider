@@ -3,6 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import type { CoreSessionConfig } from "@cline/core"
 import * as LlmsModels from "@cline/llms"
+import type { ApiConfiguration } from "@shared/api"
 import { ApiFormat } from "@shared/proto/cline/models"
 import { Logger } from "@shared/services/Logger"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -34,7 +35,7 @@ const mocks = vi.hoisted(() => {
 		getProviderSettingsManager: vi.fn(() => providerSettingsManager),
 		providerSettingsManager,
 		stateManager: {
-			getApiConfiguration: vi.fn(() => ({
+			getApiConfiguration: vi.fn<() => ApiConfiguration>(() => ({
 				actModeApiProvider: "anthropic",
 				actModeApiModelId: "claude-sonnet-4-6",
 				apiKey: "test-key",
@@ -374,6 +375,22 @@ describe("buildSessionConfig", () => {
 
 		expect(resolveApiKey("openai", {} as any)).toBe("migrated-openai-compatible-key")
 		expect(mocks.providerSettingsManager.getProviderSettings).toHaveBeenCalledWith("openai-compatible")
+	})
+
+	it("starts NVIDIA sessions with the model selected for each mode", async () => {
+		mocks.stateManager.getApiConfiguration.mockReturnValue({
+			planModeApiProvider: "nvidia",
+			actModeApiProvider: "nvidia",
+			planModeNvidiaModelId: "plan-model",
+			actModeNvidiaModelId: "act-model",
+			actModeApiModelId: "unrelated-model",
+			nvidiaApiKey: "test-key",
+		})
+
+		const plan = await buildSessionConfig({ cwd: "/tmp/workspace", mode: "plan" })
+		const act = await buildSessionConfig({ cwd: "/tmp/workspace", mode: "act" })
+		expect(plan).toMatchObject({ providerId: "nvidia", modelId: "plan-model", apiKey: "test-key" })
+		expect(act).toMatchObject({ providerId: "nvidia", modelId: "act-model", apiKey: "test-key" })
 	})
 
 	it("resolves the OpenAI Compatible base URL when the provider is stored under its SDK spelling", async () => {

@@ -47,6 +47,7 @@ export function getModeSpecificFields(apiConfiguration: ApiConfiguration | undef
 			clineModelId: undefined,
 			clinePassModelId: undefined,
 			groqModelId: undefined,
+			nvidiaModelId: undefined,
 			basetenModelId: undefined,
 			huggingFaceModelId: undefined,
 			huaweiCloudMaasModelId: undefined,
@@ -62,6 +63,7 @@ export function getModeSpecificFields(apiConfiguration: ApiConfiguration | undef
 			clineModelInfo: undefined,
 			requestyModelInfo: undefined,
 			groqModelInfo: undefined,
+			nvidiaModelInfo: undefined,
 			basetenModelInfo: undefined,
 			huggingFaceModelInfo: undefined,
 			vsCodeLmModelSelector: undefined,
@@ -109,6 +111,7 @@ export function getModeSpecificFields(apiConfiguration: ApiConfiguration | undef
 		clineModelId,
 		clinePassModelId,
 		groqModelId: mode === "plan" ? apiConfiguration.planModeGroqModelId : apiConfiguration.actModeGroqModelId,
+		nvidiaModelId: mode === "plan" ? apiConfiguration.planModeNvidiaModelId : apiConfiguration.actModeNvidiaModelId,
 		basetenModelId: mode === "plan" ? apiConfiguration.planModeBasetenModelId : apiConfiguration.actModeBasetenModelId,
 		huggingFaceModelId:
 			mode === "plan" ? apiConfiguration.planModeHuggingFaceModelId : apiConfiguration.actModeHuggingFaceModelId,
@@ -131,6 +134,7 @@ export function getModeSpecificFields(apiConfiguration: ApiConfiguration | undef
 		requestyModelInfo:
 			mode === "plan" ? apiConfiguration.planModeRequestyModelInfo : apiConfiguration.actModeRequestyModelInfo,
 		groqModelInfo: mode === "plan" ? apiConfiguration.planModeGroqModelInfo : apiConfiguration.actModeGroqModelInfo,
+		nvidiaModelInfo: mode === "plan" ? apiConfiguration.planModeNvidiaModelInfo : apiConfiguration.actModeNvidiaModelInfo,
 		basetenModelInfo: mode === "plan" ? apiConfiguration.planModeBasetenModelInfo : apiConfiguration.actModeBasetenModelInfo,
 		huggingFaceModelInfo:
 			mode === "plan" ? apiConfiguration.planModeHuggingFaceModelInfo : apiConfiguration.actModeHuggingFaceModelInfo,
@@ -264,6 +268,13 @@ export async function syncModeConfigurations(
 			updates.actModeGroqModelId = sourceFields.groqModelId
 			updates.planModeGroqModelInfo = sourceFields.groqModelInfo
 			updates.actModeGroqModelInfo = sourceFields.groqModelInfo
+			break
+
+		case "nvidia":
+			updates.planModeNvidiaModelId = sourceFields.nvidiaModelId
+			updates.actModeNvidiaModelId = sourceFields.nvidiaModelId
+			updates.planModeNvidiaModelInfo = sourceFields.nvidiaModelInfo
+			updates.actModeNvidiaModelInfo = sourceFields.nvidiaModelInfo
 			break
 
 		case "huggingface":

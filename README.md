@@ -59,9 +59,7 @@ code --install-extension ../../openprovider.vsix --force
 
 Reload the window, then click the OpenProvider icon in the activity bar — the chat opens in the secondary (right) side bar.
 
-You will need an API key from one of the supported free-tier providers: [Groq](https://console.groq.com), [Cerebras](https://cloud.cerebras.ai), [Gemini](https://aistudio.google.com/apikey) or [OpenRouter](https://openrouter.ai/keys). Pick **Bring my own API key** during onboarding and paste it in.
-
-NVIDIA Build is listed as a goal but is not wired into the extension yet.
+Pick **Bring my own API key** during onboarding and paste in your key. The supported free-tier providers include NVIDIA Build, Groq, Cerebras, Gemini, and OpenRouter. [NVIDIA Build](https://build.nvidia.com/) · [Groq](https://console.groq.com) · [Cerebras](https://cloud.cerebras.ai) · [Gemini](https://aistudio.google.com/apikey) · [OpenRouter](https://openrouter.ai/keys)
 
 Requires VS Code 1.106 or newer.
 

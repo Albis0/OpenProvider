@@ -100,6 +100,21 @@ describe("useNormalizedApiConfiguration", () => {
 		expect(mockResolveModelInfo).toHaveBeenCalledWith({ providerId: "cline", modelId: "anthropic/claude-sonnet-4.6" })
 	})
 
+	it("displays the NVIDIA model selected in the active mode", async () => {
+		setApiConfiguration({
+			planModeApiProvider: "nvidia",
+			planModeNvidiaModelId: "plan-model",
+			planModeApiModelId: "unrelated-model",
+			actModeNvidiaModelId: "act-model",
+		})
+		mockResolveModelInfo.mockResolvedValue(modelInfoResponse("nvidia", "plan-model"))
+
+		const { result } = renderHook(() => useNormalizedApiConfiguration("plan"))
+
+		await waitFor(() => expect(result.current.selectedModelId).toBe("plan-model"))
+		expect(mockResolveModelInfo).toHaveBeenCalledWith({ providerId: "nvidia", modelId: "plan-model", mode: "plan" })
+	})
+
 	it("asks the backend for the Cline default when no Cline-specific model is selected", async () => {
 		setApiConfiguration({
 			actModeApiProvider: "cline",

@@ -706,6 +706,9 @@ export async function buildSessionConfig(input: SessionConfigInput): Promise<Cor
 
 			// Resolve model ID
 			modelId = resolveModelId(providerId, mode, apiConfig)
+			if (!modelId && providerId === "nvidia") {
+				modelId = createProviderConfigStore().readSelection(parseProviderId(providerId), mode)?.modelId
+			}
 
 			// Resolve base URL
 			baseUrl = resolveBaseUrl(providerId, apiConfig)

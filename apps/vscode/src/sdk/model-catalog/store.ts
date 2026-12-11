@@ -69,6 +69,7 @@ const providerConfigStateKeys: Record<ProviderSettingsPatchKey, Partial<Record<s
 		sambanova: "sambanovaApiKey",
 		cerebras: "cerebrasApiKey",
 		groq: "groqApiKey",
+		nvidia: "nvidiaApiKey",
 		baseten: "basetenApiKey",
 		"huawei-cloud-maas": "huaweiCloudMaasApiKey",
 		dify: "difyApiKey",
@@ -111,6 +112,7 @@ const modelInfoKeysByProvider: Partial<Record<string, ModelInfoKeys>> = {
 	litellm: { plan: "planModeLiteLlmModelInfo", act: "actModeLiteLlmModelInfo" },
 	requesty: { plan: "planModeRequestyModelInfo", act: "actModeRequestyModelInfo" },
 	groq: { plan: "planModeGroqModelInfo", act: "actModeGroqModelInfo" },
+	nvidia: { plan: "planModeNvidiaModelInfo", act: "actModeNvidiaModelInfo" },
 	baseten: { plan: "planModeBasetenModelInfo", act: "actModeBasetenModelInfo" },
 	huggingface: { plan: "planModeHuggingFaceModelInfo", act: "actModeHuggingFaceModelInfo" },
 	"huawei-cloud-maas": { plan: "planModeHuaweiCloudMaasModelInfo", act: "actModeHuaweiCloudMaasModelInfo" },
@@ -814,6 +816,18 @@ function readSelectionFromState(providerId: ProviderId, mode: Mode): ResolvedMod
 	if (modelInfoKey) {
 		const modelInfo = apiConfiguration[modelInfoKey]
 		if (typeof modelId !== "string" || modelId.length === 0) {
+			const activeProvider = mode === "plan" ? apiConfiguration.planModeApiProvider : apiConfiguration.actModeApiProvider
+			const genericModelId = mode === "plan" ? apiConfiguration.planModeApiModelId : apiConfiguration.actModeApiModelId
+			// Older builds wrote NVIDIA selections to the shared slot. Only
+			// recover a catalog match while NVIDIA owns that mode.
+			if (
+				providerId === "nvidia" &&
+				activeProvider === "nvidia" &&
+				genericModelId &&
+				isKnownModelIdForProvider(providerId, genericModelId)
+			) {
+				return resolveSelection({ providerId, modelId: genericModelId })
+			}
 			return readSelectionFromProviderSettings(providerId)
 		}
 		// The mode-specific model id alone identifies the selection; the state

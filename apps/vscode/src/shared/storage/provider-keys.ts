@@ -25,6 +25,7 @@ const ProviderKeyMap: Partial<Record<ApiProvider, string>> = {
 	fireworks: "FireworksModelId",
 	sapaicore: "SapAiCoreModelId",
 	groq: "GroqModelId",
+	nvidia: "NvidiaModelId",
 	baseten: "BasetenModelId",
 	huggingface: "HuggingFaceModelId",
 	"huawei-cloud-maas": "HuaweiCloudMaasModelId",

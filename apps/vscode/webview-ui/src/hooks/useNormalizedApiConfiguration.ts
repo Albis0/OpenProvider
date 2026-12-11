@@ -52,6 +52,7 @@ function getActiveProviderAndModelId(apiConfiguration: ReturnType<typeof useExte
 		ollama: modeFields.ollamaModelId,
 		lmstudio: modeFields.lmStudioModelId,
 		groq: modeFields.groqModelId,
+		nvidia: modeFields.nvidiaModelId,
 		baseten: modeFields.basetenModelId,
 		huggingface: modeFields.huggingFaceModelId,
 		hicap: modeFields.hicapModelId,
@@ -100,7 +101,11 @@ export function useNormalizedApiConfiguration(mode: Mode): NormalizedApiConfig {
 		// or warm; if the response is `unknown`, the catalog truly has no
 		// data and the UI renders a placeholder.
 		void ModelsServiceClient.resolveModelInfo(
-			ResolveModelInfoRequest.create({ providerId: provider, modelId: modelId || undefined }),
+			ResolveModelInfoRequest.create({
+				providerId: provider,
+				modelId: modelId || undefined,
+				mode: provider === "nvidia" ? mode : undefined,
+			}),
 		)
 			.then((response) => {
 				if (!cancelled) {
@@ -115,7 +120,7 @@ export function useNormalizedApiConfiguration(mode: Mode): NormalizedApiConfig {
 		return () => {
 			cancelled = true
 		}
-	}, [provider, modelId])
+	}, [provider, modelId, mode])
 
 	return useMemo(() => {
 		if (!resolvedInfo || resolvedInfo.source === "unknown" || !resolvedInfo.modelInfo) {

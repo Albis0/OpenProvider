@@ -2,7 +2,7 @@ import type { ProviderModelsResult } from "@/sdk/model-catalog/contracts"
 import { providerAllowsCustomModelIds } from "@/sdk/model-catalog/custom-model-ids"
 import { ResolveModelInfoRequest, ResolveModelInfoResponse } from "@/shared/proto/cline/models"
 import { toProtobufModelInfo } from "@/shared/proto-conversions/models/typeConversion"
-import { type ProviderCatalogController, parseProviderIdRequest } from "./providerCatalogShared"
+import { type ProviderCatalogController, parseModeRequest, parseProviderIdRequest } from "./providerCatalogShared"
 
 /**
  * Resolve a single (provider, model) pair for the webview's status /
@@ -39,19 +39,22 @@ export async function resolveModelInfo(
 	request: ResolveModelInfoRequest,
 ): Promise<ResolveModelInfoResponse> {
 	const providerId = parseProviderIdRequest(request.providerId)
-	const requestedModelId = request.modelId?.trim() || ""
+	let requestedModelId = request.modelId?.trim() || ""
+	const requestedMode = request.mode ? parseModeRequest(request.mode) : undefined
 
 	const store = controller.getProviderConfigStore()
 	// A committed selection whose metadata is pure fallback fabrication (no
 	// catalog/state base and no user overrides) must not shadow the live
 	// catalog below; it is kept only as a last resort before "unknown".
 	let fallbackSelection: ReturnType<typeof store.readSelection>
-	if (requestedModelId) {
-		for (const mode of ["act", "plan"] as const) {
+	if (requestedModelId || requestedMode) {
+		const modes = requestedMode ? [requestedMode] : (["act", "plan"] as const)
+		for (const mode of modes) {
 			const selection = store.readSelection(providerId, mode)
-			if (selection?.modelId !== requestedModelId) {
+			if (!selection || (requestedModelId && selection.modelId !== requestedModelId)) {
 				continue
 			}
+			requestedModelId = selection.modelId
 			if (selection.modelInfoSource === "fallback" && !selection.overrides) {
 				fallbackSelection ??= selection
 				continue

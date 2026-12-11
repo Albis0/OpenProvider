@@ -201,6 +201,57 @@ describe("createProviderConfigStore", () => {
 		})
 	})
 
+	it("keeps NVIDIA Plan and Act selections in their own state fields", async () => {
+		const { createProviderConfigStore } = await import("./store")
+		const providerId = parseProviderId("nvidia")
+		mocks.setApiConfiguration({ planActSeparateModelsSetting: true, actModeApiModelId: "unrelated-model" })
+		const store = createProviderConfigStore()
+		store.commitSelection(providerId, "plan", { providerId, modelId: "plan-model" })
+		store.commitSelection(providerId, "act", { providerId, modelId: "act-model" })
+
+		expect(mocks.getApiConfiguration()).toMatchObject({
+			planModeNvidiaModelId: "plan-model",
+			actModeNvidiaModelId: "act-model",
+			actModeApiModelId: "unrelated-model",
+		})
+		const reopenedStore = createProviderConfigStore()
+		expect(reopenedStore.readSelection(providerId, "plan")?.modelId).toBe("plan-model")
+		expect(reopenedStore.readSelection(providerId, "act")?.modelId).toBe("act-model")
+	})
+
+	it("recovers older NVIDIA selections from the active mode or providers.json", async () => {
+		const { createProviderConfigStore } = await import("./store")
+		const providerId = parseProviderId("nvidia")
+		mocks.setApiConfiguration({
+			planModeApiProvider: "nvidia",
+			actModeApiProvider: "nvidia",
+			planModeApiModelId: "catalog-model",
+			actModeApiModelId: "another-providers-model",
+		})
+		mocks.setGeneratedModels("nvidia", { "catalog-model": modelInfoA })
+		mocks.setProviderSettings({ nvidia: { provider: "nvidia", model: "saved-model" } })
+		const store = createProviderConfigStore()
+
+		expect(store.readSelection(providerId, "plan")?.modelId).toBe("catalog-model")
+		expect(store.readSelection(providerId, "act")?.modelId).toBe("saved-model")
+	})
+
+	it("reads, replaces and clears NVIDIA credentials in both settings stores", async () => {
+		const { createProviderConfigStore } = await import("./store")
+		const providerId = parseProviderId("nvidia")
+		mocks.setApiConfiguration({ nvidiaApiKey: "state-key" })
+		mocks.setProviderSettings({ nvidia: { provider: "nvidia", apiKey: "sdk-key" } })
+		const store = createProviderConfigStore()
+
+		expect(store.read(providerId).apiKey).toBe("state-key")
+		expect(store.write(providerId, { apiKey: "replacement-key" }).apiKey).toBe("replacement-key")
+		expect(mocks.getApiConfiguration().nvidiaApiKey).toBe("replacement-key")
+		expect(mocks.getSavedProviderSettings("nvidia")?.apiKey).toBe("replacement-key")
+		expect(store.write(providerId, { apiKey: "" }).apiKey).toBeUndefined()
+		expect(mocks.getApiConfiguration().nvidiaApiKey).toBeUndefined()
+		expect(mocks.getSavedProviderSettings("nvidia")?.apiKey).toBeUndefined()
+	})
+
 	it("round-trips generic provider selections using the in-process modelInfo envelope", async () => {
 		const { createProviderConfigStore } = await import("./store")
 		const store = createProviderConfigStore()
