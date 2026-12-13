@@ -22,7 +22,7 @@ export function ProviderRecoveryAction({ providers, retryTimes, disabled, onRetr
 	}
 
 	if (next.retryAt > now) {
-		return <ProviderCooldown label={`Earliest fallback · ${next.provider}`} remainingMs={next.retryAt - now} />
+		return <ProviderCooldown label={`Earliest fallback · ${next.provider}`} now={now} retryAt={next.retryAt} />
 	}
 
 	return (

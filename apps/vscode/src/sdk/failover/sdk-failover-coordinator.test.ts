@@ -1,15 +1,27 @@
+import { mkdtempSync, rmdirSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { ApiConfiguration, ApiProvider } from "@shared/api"
 import type { FailoverMode } from "@shared/provider-failover"
+import { ClineFileStorage } from "@shared/storage/ClineFileStorage"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { readWorkspaceStateFromStorage } from "@/core/storage/utils/state-helpers"
 import { RATE_LIMIT_COOLDOWN_MS } from "./provider-failover"
-import { SdkFailoverCoordinator } from "./sdk-failover-coordinator"
+import { SdkFailoverCoordinator, type SdkFailoverCoordinatorOptions } from "./sdk-failover-coordinator"
 
 vi.mock("@/shared/services/Logger", () => ({
 	Logger: { log: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
 }))
 
 function makeCoordinator(
-	overrides: { mode?: FailoverMode; order?: ApiProvider[]; keyed?: string[]; answer?: string; now?: () => number } = {},
+	overrides: {
+		mode?: FailoverMode
+		order?: ApiProvider[]
+		keyed?: string[]
+		answer?: string
+		now?: () => number
+		cooldownStorage?: SdkFailoverCoordinatorOptions["cooldownStorage"]
+	} = {},
 ) {
 	let config: ApiConfiguration = { actModeApiProvider: "nvidia" } as ApiConfiguration
 	const applyApiConfiguration = vi.fn((next: ApiConfiguration) => {
@@ -34,6 +46,7 @@ function makeCoordinator(
 		resumeTurn,
 		askQuestion,
 		now: overrides.now,
+		cooldownStorage: overrides.cooldownStorage,
 		onCooldownChanged,
 	})
 
@@ -125,6 +138,58 @@ describe("SdkFailoverCoordinator", () => {
 
 		expect(coordinator.getProviderRetryTimes()).toEqual({})
 		expect(onCooldownChanged).not.toHaveBeenCalled()
+	})
+
+	it("restores active cooldowns from a reopened workspace and skips them while routing", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "openprovider-workspace-cooldowns-"))
+		const file = join(dir, "workspaceState.json")
+		const createCooldownStorage = () => {
+			const storage = new ClineFileStorage(file)
+			return {
+				read: () => readWorkspaceStateFromStorage(storage).providerRetryAt,
+				write: (retryTimes: Record<string, number>) => {
+					storage.setBatch({ providerRetryAt: retryTimes })
+				},
+			}
+		}
+		try {
+			let now = 1_000_000
+			const first = makeCoordinator({ mode: "stop", now: () => now, cooldownStorage: createCooldownStorage() })
+			await first.coordinator.handleRateLimit({ ...attempt("groq"), retryAfterMs: 90_000 })
+			await first.coordinator.handleRateLimit({ ...attempt("gemini"), retryAfterMs: 10_000 })
+
+			now += 20_000
+			const reopened = makeCoordinator({
+				now: () => now,
+				order: ["groq", "gemini"],
+				cooldownStorage: createCooldownStorage(),
+			})
+			expect(reopened.coordinator.getProviderRetryTimes()).toEqual({ groq: 1_090_000 })
+			expect(await reopened.coordinator.handleRateLimit(attempt())).toEqual({ kind: "switched", to: "gemini" })
+			expect(createCooldownStorage().read()).not.toHaveProperty("gemini")
+		} finally {
+			rmSync(file, { force: true })
+			rmdirSync(dir)
+		}
+	})
+
+	it("clears only the recovered provider across stored aliases and discards invalid deadlines", () => {
+		let stored: unknown = { openai: 1_040_000, "openai-compatible": 1_050_000, groq: 1_030_000, nvidia: "later" }
+		const write = vi.fn((retryTimes: Record<string, number>) => {
+			stored = retryTimes
+		})
+		const { coordinator, onCooldownChanged } = makeCoordinator({
+			now: () => 1_000_000,
+			cooldownStorage: { read: () => stored, write },
+		})
+		expect(coordinator.getProviderRetryTimes()).toEqual({ openai: 1_050_000, groq: 1_030_000 })
+
+		coordinator.clearProviderCooldown("openai-compatible")
+		coordinator.clearProviderCooldown("openai")
+
+		expect(coordinator.getProviderRetryTimes()).toEqual({ groq: 1_030_000 })
+		expect(write).toHaveBeenCalledExactlyOnceWith({ groq: 1_030_000 })
+		expect(onCooldownChanged).toHaveBeenCalledOnce()
 	})
 
 	it("reports exhaustion when no keyed provider remains", async () => {

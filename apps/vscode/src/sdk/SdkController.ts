@@ -542,6 +542,10 @@ export class Controller {
 			resumeTurn: () => this.askResponse(),
 			askQuestion: (question, options) =>
 				this.interactions.handleAskQuestion(question, options, undefined, { requireExplicitChoice: true }),
+			cooldownStorage: {
+				read: () => this.stateManager.getWorkspaceStateKey("providerRetryAt"),
+				write: (retryTimes) => this.stateManager.setWorkspaceState("providerRetryAt", retryTimes),
+			},
 			onCooldownChanged: () => {
 				void this.postStateToWebview().catch((error) =>
 					Logger.warn("[SdkController] Failed to post provider cooldown:", error),
@@ -666,6 +670,12 @@ export class Controller {
 			getTurnPhase: () => this.turnStateTracker.currentPhase,
 			captureProviderApiError: (event) => this.captureProviderFailure(event),
 			beginProviderFailureTelemetryTurn: () => this.beginProviderFailureTelemetryTurn(),
+			onProviderTurnCompleted: (sessionId) => {
+				const providerId = this.getSessionProviderId(sessionId)
+				if (providerId) {
+					this.failover.clearProviderCooldown(providerId)
+				}
+			},
 			// The path that actually fires for provider errors. `onSendError`
 			// below covers the rarer case where the send itself rejects.
 			handleProviderFailure: ({ error, sessionId }) =>

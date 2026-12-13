@@ -378,6 +378,7 @@ export const LocalStateKeys = [
 	"localAgentsRulesToggles",
 	"localSkillsToggles",
 	"workflowToggles",
+	"providerRetryAt",
 ] as const
 
 // ============================================================================
@@ -400,7 +401,9 @@ export type RemoteConfigFields = GlobalStateAndSettings & RemoteConfigExtra
 // ============================================================================
 
 export type Secrets = { [K in (typeof SecretKeys)[number]]: string | undefined }
-export type LocalState = { [K in (typeof LocalStateKeys)[number]]: ClineRulesToggles }
+export type LocalState = {
+	[K in (typeof LocalStateKeys)[number]]: K extends "providerRetryAt" ? Record<string, number> : ClineRulesToggles
+}
 export type SecretKey = (typeof SecretKeys)[number]
 export type GlobalStateKey = keyof GlobalState
 export type LocalStateKey = keyof LocalState

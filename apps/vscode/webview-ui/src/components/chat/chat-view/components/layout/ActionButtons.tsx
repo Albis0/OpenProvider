@@ -152,7 +152,7 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 	return (
 		<div className="flex flex-col gap-1 px-3.5" style={{ opacity }}>
 			{provider && retryAt !== undefined && (
-				<ProviderCooldown label={`${provider} is rate limited`} remainingMs={retryAt - now} />
+				<ProviderCooldown label={`${provider} is rate limited`} now={now} retryAt={retryAt} />
 			)}
 			{recovery && (
 				<ProviderRecoveryAction

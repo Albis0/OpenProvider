@@ -45,6 +45,10 @@ export interface SdkFailoverCoordinatorOptions {
 	 * blocks the turn until answered — no new UI or round-trip is needed.
 	 */
 	askQuestion: (question: string, options: string[]) => Promise<string>
+	cooldownStorage?: {
+		read: () => unknown
+		write: (retryTimes: Record<string, number>) => void
+	}
 	onCooldownChanged?: () => void
 	/** Injectable clock, so cooldown behaviour is testable without waiting. */
 	now?: () => number
@@ -71,6 +75,7 @@ export type FailoverOutcome =
 	| { kind: "declined" }
 
 const STAY_ANSWER = "Stay and show the error"
+const MAX_DATE_MS = 8_640_000_000_000_000
 
 export class SdkFailoverCoordinator {
 	/**
@@ -103,7 +108,7 @@ export class SdkFailoverCoordinator {
 	 * the turn, so the next message does not walk straight back onto a provider
 	 * whose quota just ran out.
 	 */
-	private readonly cooldownUntil = new Map<string, number>()
+	private cooldowns: Record<string, number> = {}
 	private recovery?: { taskId: string; mode: Mode; active: ApiProvider | undefined; providers: ApiProvider[] }
 
 	constructor(private readonly options: SdkFailoverCoordinatorOptions) {}
@@ -114,25 +119,54 @@ export class SdkFailoverCoordinator {
 
 	/** Active cooldown deadlines in epoch milliseconds, keyed by canonical provider ID. */
 	getProviderRetryTimes(): Record<string, number> {
+		return Object.fromEntries(this.readCooldowns())
+	}
+
+	private readCooldowns(): Map<string, number> {
 		const now = this.now()
-		for (const [providerId, retryAt] of this.cooldownUntil) {
-			if (retryAt <= now) {
-				this.cooldownUntil.delete(providerId)
+		// Several controllers in one extension host may share the workspace state.
+		const stored = this.options.cooldownStorage ? this.options.cooldownStorage.read() : this.cooldowns
+		const cooldowns = new Map<string, number>()
+		if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
+			return cooldowns
+		}
+		for (const [id, retryAt] of Object.entries(stored)) {
+			if (id && typeof retryAt === "number" && Number.isSafeInteger(retryAt) && retryAt > now && retryAt <= MAX_DATE_MS) {
+				const providerId = toLegacyApiProvider(id)
+				cooldowns.set(providerId, Math.max(cooldowns.get(providerId) ?? 0, retryAt))
 			}
 		}
-		return Object.fromEntries(this.cooldownUntil)
+		return cooldowns
+	}
+
+	private saveCooldowns(cooldowns: Map<string, number>): void {
+		const retryTimes = Object.fromEntries(cooldowns)
+		if (this.options.cooldownStorage) {
+			this.options.cooldownStorage.write(retryTimes)
+		} else {
+			this.cooldowns = retryTimes
+		}
+		this.options.onCooldownChanged?.()
+	}
+
+	clearProviderCooldown(providerId: string): void {
+		const cooldowns = this.readCooldowns()
+		if (cooldowns.delete(toLegacyApiProvider(providerId))) {
+			this.saveCooldowns(cooldowns)
+		}
 	}
 
 	private recordCooldown(providerId: string, retryAfterMs?: number): void {
-		const delay =
-			retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs >= 0
-				? retryAfterMs
-				: RATE_LIMIT_COOLDOWN_MS
-		const retryAt = this.now() + delay
-		const previousRetryAt = this.cooldownUntil.get(providerId)
-		if (previousRetryAt === undefined || retryAt > previousRetryAt) {
-			this.cooldownUntil.set(providerId, retryAt)
-			this.options.onCooldownChanged?.()
+		const now = this.now()
+		const requestedRetryAt = now + Math.round(retryAfterMs ?? RATE_LIMIT_COOLDOWN_MS)
+		const retryAt =
+			Number.isSafeInteger(requestedRetryAt) && requestedRetryAt >= now && requestedRetryAt <= MAX_DATE_MS
+				? requestedRetryAt
+				: now + RATE_LIMIT_COOLDOWN_MS
+		const cooldowns = this.readCooldowns()
+		if (retryAt > (cooldowns.get(providerId) ?? now)) {
+			cooldowns.set(providerId, retryAt)
+			this.saveCooldowns(cooldowns)
 		}
 	}
 
@@ -164,11 +198,7 @@ export class SdkFailoverCoordinator {
 	async retryWithBackup(taskId: string, providerId: string, resume: () => boolean): Promise<boolean> {
 		const provider = toLegacyApiProvider(providerId)
 		const recovery = this.recovery
-		if (
-			!recovery ||
-			!this.getRecoveryProviders(taskId).includes(provider) ||
-			(this.cooldownUntil.get(provider) ?? 0) > this.now()
-		) {
+		if (!recovery || !this.getRecoveryProviders(taskId).includes(provider) || this.readCooldowns().has(provider)) {
 			return false
 		}
 		this.beginTurn()
@@ -181,7 +211,7 @@ export class SdkFailoverCoordinator {
 				this.options.getFailoverMode() !== "stop" &&
 				active === provider &&
 				this.options.hasCredentials(provider, config) &&
-				(this.cooldownUntil.get(provider) ?? 0) <= this.now() &&
+				!this.readCooldowns().has(provider) &&
 				resume()
 			)
 		})
@@ -247,7 +277,7 @@ export class SdkFailoverCoordinator {
 			configuredOrder,
 			exhausted: this.exhausted,
 			hasCredentials: (providerId) => this.options.hasCredentials(providerId, config),
-			cooldownUntil: this.cooldownUntil,
+			cooldownUntil: this.readCooldowns(),
 			now: () => this.now(),
 		})
 
@@ -279,7 +309,7 @@ export class SdkFailoverCoordinator {
 				this.options.getFailoverMode() === "stop" ||
 				!currentOrder.includes(next.provider) ||
 				!this.options.hasCredentials(next.provider, current) ||
-				(this.cooldownUntil.get(next.provider) ?? 0) > this.now()
+				this.readCooldowns().has(next.provider)
 			) {
 				return { kind: "declined" }
 			}

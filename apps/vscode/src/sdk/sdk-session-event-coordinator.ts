@@ -70,6 +70,7 @@ export interface SdkSessionEventCoordinatorOptions {
 	getTurnPhase?: () => TurnPhase
 	captureProviderApiError?: (event: ProviderFailureTelemetry) => void
 	beginProviderFailureTelemetryTurn?: () => void
+	onProviderTurnCompleted?: (sessionId: string) => void
 	/**
 	 * Offered every agent-level failure, so provider failover can act on it.
 	 *
@@ -115,6 +116,17 @@ export class SdkSessionEventCoordinator {
 		}
 
 		const result = this.translateSessionEvent(event, this.options.messageTranslatorState)
+		if (
+			result.turnComplete &&
+			event.type === "agent_event" &&
+			event.payload.event.type === "done" &&
+			event.payload.event.reason === "completed" &&
+			event.payload.event.iterations > 0 &&
+			!event.payload.event.parentAgentId &&
+			this.options.getTurnPhase?.() !== "resumable"
+		) {
+			this.options.onProviderTurnCompleted?.(activeSession.sessionId)
+		}
 		const agentFailure = this.getAgentFailureTelemetry(event)
 		if (agentFailure && !this.options.messageTranslatorState.isSuppressedToolApprovalDenial(agentFailure.error)) {
 			this.options.captureProviderApiError?.({

@@ -162,11 +162,15 @@ describe("Provider Priority fallback order", () => {
 		const openApiConfiguration = vi.fn()
 		const { rerender } = openProviderPriority(openApiConfiguration)
 
-		setSavedOrder(["nvidia"], { nvidia: Date.now() + 150_000 })
+		const retryAt = Date.now() + 150_000
+		setSavedOrder(["nvidia"], { nvidia: retryAt })
 		await act(async () => {
 			rerender(<ProviderPrioritySection onOpenApiConfiguration={openApiConfiguration} renderSectionHeader={() => null} />)
 		})
-		expect(screen.getByText("Rate limited · cooldown ends in 2m 30s")).toBeInTheDocument()
+		const countdown = screen.getByText("Rate limited · cooldown ends in 2m 30s")
+		expect(countdown).toHaveAttribute("datetime", new Date(retryAt).toISOString())
+		const localTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" }).format(retryAt)
+		expect(screen.getByText(`Retry after ${localTime}`)).toBeInTheDocument()
 		act(() => vi.advanceTimersByTime(149_000))
 		expect(screen.getByText("Rate limited · cooldown ends in 1s")).toBeInTheDocument()
 		act(() => vi.advanceTimersByTime(1000))

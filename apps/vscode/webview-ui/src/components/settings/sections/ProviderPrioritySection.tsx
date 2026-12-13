@@ -250,7 +250,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 													: "No credentials · skipped"}
 											</div>
 										)}
-										{retryAt !== undefined && <ProviderCooldown remainingMs={retryAt - now} />}
+										{retryAt !== undefined && <ProviderCooldown now={now} retryAt={retryAt} showRetryTime />}
 									</div>
 									<button
 										aria-label={`Move ${providerId} up`}
@@ -288,7 +288,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 								{cooldownsOutsideOrder.map(([providerId, retryAt]) => (
 									<li key={providerId}>
 										<div>{displayNameById.get(toLegacyApiProvider(providerId)) ?? providerId}</div>
-										<ProviderCooldown remainingMs={retryAt - now} />
+										<ProviderCooldown now={now} retryAt={retryAt} showRetryTime />
 									</li>
 								))}
 							</ul>

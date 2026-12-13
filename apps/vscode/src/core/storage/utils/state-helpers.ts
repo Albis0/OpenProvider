@@ -32,10 +32,7 @@ export function readSecretsFromStorage(store: ClineFileStorage<string>): Secrets
  * Read workspace state from a ClineFileStorage instance.
  */
 export function readWorkspaceStateFromStorage(store: ClineFileStorage): LocalState {
-	return LocalStateKeys.reduce((acc, key) => {
-		acc[key] = store.get(key) || {}
-		return acc
-	}, {} as LocalState)
+	return Object.fromEntries(LocalStateKeys.map((key) => [key, store.get(key) || {}])) as LocalState
 }
 
 /**

@@ -91,6 +91,40 @@ describe("SdkSessionEventCoordinator", () => {
 		expect(options.sessions.setRunning).toHaveBeenCalledWith(false)
 	})
 
+	it.each([
+		{ reason: "completed", clearsCooldown: true },
+		{ reason: "completed", parentAgentId: "parent", clearsCooldown: false },
+		{ reason: "completed", cancelled: true, clearsCooldown: false },
+		{ reason: "aborted", clearsCooldown: false },
+		{ reason: "error", clearsCooldown: false },
+	] as const)("reports successful provider turns for cooldown clearing (%j)", async (input) => {
+		const onProviderTurnCompleted = vi.fn()
+		const { coordinator } = makeCoordinator({
+			onProviderTurnCompleted,
+			getTurnPhase: () => ("cancelled" in input ? "resumable" : "streaming"),
+			translation: { messages: [], sessionEnded: false, turnComplete: true },
+		})
+		await coordinator.handleSessionEvent({
+			type: "agent_event",
+			payload: {
+				sessionId: "session-123",
+				event: {
+					type: "done",
+					reason: input.reason,
+					text: "result",
+					iterations: 1,
+					...("parentAgentId" in input ? { parentAgentId: input.parentAgentId } : {}),
+				},
+			},
+		})
+
+		if (input.clearsCooldown) {
+			expect(onProviderTurnCompleted).toHaveBeenCalledExactlyOnceWith("session-123")
+		} else {
+			expect(onProviderTurnCompleted).not.toHaveBeenCalled()
+		}
+	})
+
 	it("posts state on turn end even when the turn-complete event carries NO messages", async () => {
 		// The `done` handler emits no transcript message, so a turn-complete event has
 		// messages.length === 0 while the phase changes to completed/awaiting_followup. State must
@@ -502,6 +536,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		getTurnPhase: input.getTurnPhase,
 		captureProviderApiError: vi.fn(),
 		beginProviderFailureTelemetryTurn: vi.fn(),
+		onProviderTurnCompleted: input.onProviderTurnCompleted,
 		translateSessionEvent: vi.fn(() => input.translation ?? { messages: [], sessionEnded: false, turnComplete: false }),
 		isClineFreeModel: input.isClineFreeModel,
 		handleProviderFailure: input.handleProviderFailure,
@@ -540,6 +575,7 @@ interface MakeCoordinatorInput {
 	activeSession: ReturnType<typeof makeActiveSession>
 	task: { taskId: string }
 	getTurnPhase: () => TurnPhase
+	onProviderTurnCompleted: (sessionId: string) => void
 	isClineFreeModel: () => Promise<boolean>
 	handleProviderFailure: (failure: { error: unknown; sessionId: string }) => Promise<boolean>
 	translation: {

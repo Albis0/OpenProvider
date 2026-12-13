@@ -23,8 +23,22 @@ export function useCooldownClock(retryAt: number | undefined): number {
 	return now
 }
 
-export function ProviderCooldown({ remainingMs, label = "Rate limited" }: { remainingMs: number; label?: string }) {
-	if (remainingMs <= 0) {
+const localRetryTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" })
+
+export function ProviderCooldown({
+	retryAt,
+	now,
+	label = "Rate limited",
+	showRetryTime = false,
+}: {
+	retryAt: number
+	now: number
+	label?: string
+	showRetryTime?: boolean
+}) {
+	const remainingMs = retryAt - now
+	const deadline = new Date(retryAt)
+	if (remainingMs <= 0 || !Number.isFinite(deadline.getTime())) {
 		return null
 	}
 	const seconds = Math.ceil(remainingMs / 1000)
@@ -39,9 +53,13 @@ export function ProviderCooldown({ remainingMs, label = "Rate limited" }: { rema
 			: minutes
 				? `${minutes}m ${remainingSeconds}s`
 				: `${remainingSeconds}s`
+	const localTime = localRetryTime.format(deadline)
 	return (
 		<div className="text-xs text-description tabular-nums">
-			{label} · cooldown ends in {duration}
+			<time dateTime={deadline.toISOString()} title={`Retry after ${localTime}`}>
+				{label} · cooldown ends in {duration}
+			</time>
+			{showRetryTime && <div>Retry after {localTime}</div>}
 		</div>
 	)
 }
