@@ -49,7 +49,7 @@ export interface FailoverCandidateInput {
 
 type FailoverCandidate =
 	| { kind: "ready"; provider: ApiProvider }
-	| { kind: "cooling"; provider: ApiProvider; retryAt: number }
+	| { kind: "cooling"; providers: ApiProvider[] }
 	| { kind: "unavailable" }
 
 /** Finds the first eligible provider and distinguishes cooling backups from an exhausted order. */
@@ -59,7 +59,7 @@ export function selectNextProvider(input: FailoverCandidateInput): FailoverCandi
 	const active = input.activeProviderId ? toLegacyApiProvider(input.activeProviderId) : undefined
 	const now = (input.now ?? Date.now)()
 
-	let earliestBackup: Extract<FailoverCandidate, { kind: "cooling" }> | undefined
+	const coolingBackups: ApiProvider[] = []
 
 	for (const candidate of order) {
 		if (candidate === failed || candidate === active || !input.hasCredentials(candidate)) {
@@ -67,9 +67,7 @@ export function selectNextProvider(input: FailoverCandidateInput): FailoverCandi
 		}
 		const until = input.cooldownUntil?.get(candidate)
 		if (until !== undefined && until > now) {
-			if (!earliestBackup || until < earliestBackup.retryAt) {
-				earliestBackup = { kind: "cooling", provider: candidate, retryAt: until }
-			}
+			coolingBackups.push(candidate)
 			continue
 		}
 		if (!input.exhausted.has(candidate)) {
@@ -77,7 +75,7 @@ export function selectNextProvider(input: FailoverCandidateInput): FailoverCandi
 		}
 	}
 
-	return earliestBackup ?? { kind: "unavailable" }
+	return coolingBackups.length > 0 ? { kind: "cooling", providers: coolingBackups } : { kind: "unavailable" }
 }
 
 /**

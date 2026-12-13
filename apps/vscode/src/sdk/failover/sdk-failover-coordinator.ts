@@ -52,6 +52,7 @@ export interface SdkFailoverCoordinatorOptions {
 
 export interface FailoverAttempt {
 	failedProviderId: string | undefined
+	taskId?: string
 	/** The provider's message, already summarized to one line. */
 	summary: string
 	/** What the classifier decided this failure was. */
@@ -103,6 +104,7 @@ export class SdkFailoverCoordinator {
 	 * whose quota just ran out.
 	 */
 	private readonly cooldownUntil = new Map<string, number>()
+	private recovery?: { taskId: string; mode: Mode; active: ApiProvider | undefined; providers: ApiProvider[] }
 
 	constructor(private readonly options: SdkFailoverCoordinatorOptions) {}
 
@@ -136,11 +138,53 @@ export class SdkFailoverCoordinator {
 
 	/** Called at the start of each send so a new turn starts with a clean slate. */
 	beginTurn(): void {
+		this.recovery = undefined
 		if (this.isRetrying) {
 			return
 		}
 		this.exhausted.clear()
 		this.failureCounts.clear()
+	}
+
+	getRecoveryProviders(taskId: string): ApiProvider[] {
+		const recovery = this.recovery
+		const mode = this.options.getMode()
+		if (!recovery || recovery.taskId !== taskId || recovery.mode !== mode || this.options.getFailoverMode() === "stop") {
+			return []
+		}
+		const config = this.options.getApiConfiguration()
+		const active = mode === "plan" ? config.planModeApiProvider : config.actModeApiProvider
+		if (active !== recovery.active) {
+			return []
+		}
+		const order = normalizeFailoverOrder(this.options.getFailoverOrder() ?? DEFAULT_FAILOVER_ORDER)
+		return order.filter((provider) => recovery.providers.includes(provider) && this.options.hasCredentials(provider, config))
+	}
+
+	async retryWithBackup(taskId: string, providerId: string, resume: () => boolean): Promise<boolean> {
+		const provider = toLegacyApiProvider(providerId)
+		const recovery = this.recovery
+		if (
+			!recovery ||
+			!this.getRecoveryProviders(taskId).includes(provider) ||
+			(this.cooldownUntil.get(provider) ?? 0) > this.now()
+		) {
+			return false
+		}
+		this.beginTurn()
+		const attempt = { failedProviderId: recovery.active, summary: "Retrying the interrupted request." }
+		return this.switchTo(provider, attempt, () => {
+			const config = this.options.getApiConfiguration()
+			const active = recovery.mode === "plan" ? config.planModeApiProvider : config.actModeApiProvider
+			return (
+				this.options.getMode() === recovery.mode &&
+				this.options.getFailoverMode() !== "stop" &&
+				active === provider &&
+				this.options.hasCredentials(provider, config) &&
+				(this.cooldownUntil.get(provider) ?? 0) <= this.now() &&
+				resume()
+			)
+		})
 	}
 
 	/** How many times this provider has already failed this turn. */
@@ -163,6 +207,7 @@ export class SdkFailoverCoordinator {
 	 * every other outcome leaves the normal error path alone.
 	 */
 	async handleRateLimit(attempt: FailoverAttempt): Promise<FailoverOutcome> {
+		this.recovery = undefined
 		const failedProvider = attempt.failedProviderId ? toLegacyApiProvider(attempt.failedProviderId) : undefined
 		// Record throttling even when the user plans to retry manually.
 		if (failedProvider && (attempt.kind ?? "rate-limit") === "rate-limit") {
@@ -207,13 +252,15 @@ export class SdkFailoverCoordinator {
 		})
 
 		if (next.kind !== "ready") {
+			if (next.kind === "cooling" && attempt.taskId) {
+				this.recovery = { taskId: attempt.taskId, mode: taskMode, active, providers: next.providers }
+			}
 			const reason =
 				next.kind === "cooling"
 					? "the remaining fallback providers with credentials were on cooldown."
 					: "no other provider with credentials was available to switch to."
 			this.announce(
 				`${attempt.failedProviderId ?? "The provider"} ${describeFailureKind(attempt.kind ?? "rate-limit")}, but ${reason}`,
-				next.kind === "cooling" ? next.provider : undefined,
 			)
 			return { kind: "exhausted" }
 		}
@@ -238,7 +285,7 @@ export class SdkFailoverCoordinator {
 			}
 		}
 
-		await this.switchTo(next.provider, attempt)
+		void this.switchTo(next.provider, attempt)
 		return { kind: "switched", to: next.provider }
 	}
 
@@ -265,9 +312,9 @@ export class SdkFailoverCoordinator {
 	 * Uses the same banner as a successful switch, with no `to` provider, so the
 	 * two outcomes read as one story rather than two unrelated features.
 	 */
-	private announce(reason: string, nextBackup?: ProviderFailoverNotice["nextBackup"]): void {
+	private announce(reason: string): void {
 		Logger.log(`[Failover] ${reason}`)
-		const notice: ProviderFailoverNotice = { from: "", to: "", summary: reason, unavailable: true, nextBackup }
+		const notice: ProviderFailoverNotice = { from: "", to: "", summary: reason, unavailable: true }
 		this.options.emitMessages([
 			{
 				ts: Date.now(),
@@ -279,7 +326,7 @@ export class SdkFailoverCoordinator {
 		])
 	}
 
-	private async switchTo(provider: ApiProvider, attempt: FailoverAttempt): Promise<void> {
+	private switchTo(provider: ApiProvider, attempt: FailoverAttempt, resume?: () => boolean): Promise<boolean> {
 		const previous = this.options.getApiConfiguration()
 		const patch = buildProviderSwitchPatch(provider, this.options.getMode())
 		// normalizeSwitch resolves a valid model id for the new provider; without
@@ -294,23 +341,27 @@ export class SdkFailoverCoordinator {
 		// sentence, so the row can show the hand-off as `from → to` at a glance.
 		// JSON rather than a formatted string because this is the one message
 		// whose meaning must survive being skimmed.
-		this.options.emitMessages([
-			{
-				ts: Date.now(),
-				type: "say",
-				say: "provider_failover",
-				text: JSON.stringify({
-					from: attempt.failedProviderId ?? "The provider",
-					to: provider,
-					summary: attempt.summary,
-				} satisfies ProviderFailoverNotice),
-				partial: false,
-			},
-		])
+		const announceSwitch = () =>
+			this.options.emitMessages([
+				{
+					ts: Date.now(),
+					type: "say",
+					say: "provider_failover",
+					text: JSON.stringify({
+						from: attempt.failedProviderId ?? "The provider",
+						to: provider,
+						summary: attempt.summary,
+					} satisfies ProviderFailoverNotice),
+					partial: false,
+				},
+			])
 
 		// Persisting the provider is what triggers the session restart, via the
 		// controller's existing handleApiConfigurationChanged path.
 		this.options.applyApiConfiguration(next, previous)
+		if (!resume) {
+			announceSwitch()
+		}
 
 		// Detached on purpose — this is the difference between a working
 		// failover and a task stuck on "Thinking...".
@@ -325,21 +376,31 @@ export class SdkFailoverCoordinator {
 		// Returning now lets the event handler finish and the retry's events be
 		// processed normally. Nothing is lost: the decision to switch is already
 		// made and the banner is already out.
-		void this.resumeAfterSwitch(provider)
+		return this.resumeAfterSwitch(provider, resume, announceSwitch)
 	}
 
 	/**
 	 * Waits for the session rebuild and then resumes, outside the event handler.
 	 *
-	 * Its errors are logged rather than thrown: nobody is awaiting this, so an
-	 * unhandled rejection would be the only trace.
+	 * Manual recovery waits for the rebuilt session before dispatching the retry.
 	 */
-	private async resumeAfterSwitch(provider: ApiProvider): Promise<void> {
+	private async resumeAfterSwitch(
+		provider: ApiProvider,
+		resume?: () => boolean,
+		announceSwitch?: () => void,
+	): Promise<boolean> {
 		try {
 			// The restart is scheduled, not immediate. Resuming before it settles
 			// would send the retry to the session being replaced — i.e. straight
 			// back to the provider that just rate limited us.
 			await this.options.waitForPendingRebuilds()
+			if (resume) {
+				const didResume = resume()
+				if (didResume) {
+					announceSwitch?.()
+				}
+				return didResume
+			}
 
 			// resumeTurn() reaches the send — and therefore `onSendStart` →
 			// beginTurn() — before the promise it returns settles, so clearing the
@@ -352,8 +413,10 @@ export class SdkFailoverCoordinator {
 			} finally {
 				this.isRetrying = false
 			}
+			return true
 		} catch (error) {
 			Logger.error(`[Failover] resume on ${provider} failed:`, error)
+			return false
 		}
 	}
 }

@@ -1,35 +1,23 @@
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ProviderFailoverRow } from "./ProviderFailoverRow"
 
-const { navigateToSettings, getRetryTimes } = vi.hoisted(() => ({
-	navigateToSettings: vi.fn(),
-	getRetryTimes: vi.fn<() => Record<string, number>>(),
-}))
+const navigateToSettings = vi.hoisted(() => vi.fn())
 vi.mock("@/context/ExtensionStateContext", () => ({
-	useExtensionState: () => ({ navigateToSettings, providerRetryAt: getRetryTimes() }),
+	useExtensionState: () => ({ navigateToSettings }),
 }))
 
 describe("ProviderFailoverRow", () => {
 	afterEach(() => {
-		vi.useRealTimers()
 		vi.clearAllMocks()
 	})
 
-	it("shows the earliest backup countdown and opens Provider Priority", () => {
-		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
-		getRetryTimes.mockReturnValue({ nvidia: Date.now() + 60_000, groq: Date.now() + 2_000 })
-		render(
-			<ProviderFailoverRow
-				text={JSON.stringify({ unavailable: true, nextBackup: "groq", summary: "Backups were on cooldown." })}
-			/>,
-		)
+	it("shows the failed fallback reason and opens Provider Priority", () => {
+		render(<ProviderFailoverRow text={JSON.stringify({ unavailable: true, summary: "Backups were on cooldown." })} />)
 
-		expect(screen.getByText("Earliest fallback · groq · cooldown ends in 2s")).toBeInTheDocument()
+		expect(screen.getByText("Backups were on cooldown.")).toBeInTheDocument()
 		fireEvent.click(screen.getByRole("button", { name: "Open Provider Priority" }))
 		expect(navigateToSettings).toHaveBeenCalledWith("provider-priority")
-		act(() => vi.advanceTimersByTime(2000))
-		expect(screen.queryByText(/cooldown ends in/)).not.toBeInTheDocument()
 	})
 
 	it("keeps the plain-text notices in saved conversations", () => {

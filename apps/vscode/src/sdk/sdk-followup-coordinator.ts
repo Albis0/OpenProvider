@@ -17,6 +17,8 @@ type StartInput = Parameters<VscodeSessionHost["start"]>[0]
 type InitialMessages = StartInput["initialMessages"]
 type SessionConfig = Awaited<ReturnType<SdkSessionConfigBuilder["build"]>>
 
+export const TASK_RESUMPTION_PROMPT = "[TASK RESUMPTION] Please continue where you left off."
+
 export interface SdkFollowupCoordinatorOptions {
 	stateManager: StateManager
 	interactions: SdkInteractionCoordinator
@@ -194,7 +196,7 @@ export class SdkFollowupCoordinator {
 			prompt?.trim() ||
 			(historyItem
 				? `[TASK RESUMPTION] This task was interrupted. It may or may not be complete, so please reassess the task context. The conversation history has been preserved. New instructions from the user: ${historyItem.task}`
-				: "[TASK RESUMPTION] Please continue where you left off.")
+				: TASK_RESUMPTION_PROMPT)
 
 		const resolvedPrompt = await this.options.resolveContextMentions(effectivePrompt)
 		this.options.sessions.fireAndForgetSend(sdkHost, startResult.sessionId, resolvedPrompt, images, files)

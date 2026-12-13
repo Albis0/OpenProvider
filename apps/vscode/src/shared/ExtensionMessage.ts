@@ -49,6 +49,8 @@ export interface ExtensionState {
 	providerFailoverOrder?: ApiProvider[]
 	/** Rate-limit cooldown deadlines by provider ID, in epoch milliseconds. */
 	providerRetryAt?: Record<string, number>
+	/** Backups offered for this task's current failed turn. */
+	providerRecovery?: { taskId: string; turnSeq: number; providers: ApiProvider[] } | null
 	mode: Mode
 	clineMessages: ClineMessage[]
 	checkpointRestoreInput?: {

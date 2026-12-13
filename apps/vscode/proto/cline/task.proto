@@ -37,6 +37,8 @@ service TaskService {
   rpc getTaskHistory(GetTaskHistoryRequest) returns (TaskHistoryArray);
   // Sends a response to a previous ask operation
   rpc askResponse(AskResponseRequest) returns (Empty);
+  // Retries the current failed turn on a recovered fallback provider
+  rpc retryWithProvider(RetryWithProviderRequest) returns (Empty);
   // Edits a previous user message, truncates following conversation, and regenerates
   rpc editMessageAndRegenerate(EditMessageAndRegenerateRequest) returns (Empty);
   // Records task feedback (thumbs up/down)
@@ -119,6 +121,13 @@ message AskResponseRequest {
   string text = 3;
   repeated string images = 4;
   repeated string files = 5;
+}
+
+message RetryWithProviderRequest {
+  Metadata metadata = 1;
+  string task_id = 2;
+  int64 turn_seq = 3;
+  string provider_id = 4;
 }
 
 // Request for editing a past user message and regenerating the conversation after it

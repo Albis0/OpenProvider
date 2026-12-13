@@ -19,6 +19,10 @@ const fsUtilsMock = () => ({ ...actualFsUtils, isDirectory: isDirectoryStub })
 mock.module("@utils/fs", fsUtilsMock)
 mock.module("@/utils/fs", fsUtilsMock)
 
+// Hook discovery only needs a Documents path. Avoid invoking PowerShell or xdg-user-dir.
+const getDocumentsPathMock = mock<() => Promise<string>>()
+mock.module("../documents-path", () => ({ getDocumentsPath: getDocumentsPathMock }))
+
 import { getAllHooksDirs, getWorkspaceHooksDirs, setRuntimeHooksDir } from "../disk"
 import { StateManager } from "../StateManager"
 
@@ -34,6 +38,7 @@ describe("disk - hooks functionality", () => {
 		isDirectoryStub.callsFake((...args: unknown[]) => (realIsDirectory as (...a: unknown[]) => Promise<boolean>)(...args))
 		tempDir = path.join(os.tmpdir(), `disk-test-${Date.now()}-${Math.random().toString(36).slice(2)}`)
 		await fs.mkdir(tempDir, { recursive: true })
+		getDocumentsPathMock.mockResolvedValue(path.join(tempDir, "Documents"))
 	})
 
 	afterEach(async () => {
@@ -215,33 +220,27 @@ describe("disk - hooks functionality", () => {
 			const runtimeHooksDir = path.join(tempDir, "runtime-hooks")
 			await fs.mkdir(runtimeHooksDir, { recursive: true })
 
-			sandbox.stub(os, "homedir").returns(tempDir)
 			sandbox.stub(StateManager, "get").returns({
 				getGlobalStateKey: () => [],
 			} as any)
 
-			isDirectoryStub.callsFake(async (targetPath: string) => targetPath === runtimeHooksDir)
-
 			setRuntimeHooksDir(runtimeHooksDir)
 
 			const result = await getAllHooksDirs()
-			result.should.containEql(runtimeHooksDir)
+			result.should.eql([runtimeHooksDir, path.join(tempDir, "Documents", "Cline", "Hooks")])
 		})
 
 		it("should not include the runtime hooks directory when it does not exist", async () => {
 			const runtimeHooksDir = path.join(tempDir, "missing-runtime-hooks")
 
-			sandbox.stub(os, "homedir").returns(tempDir)
 			sandbox.stub(StateManager, "get").returns({
 				getGlobalStateKey: () => [],
 			} as any)
 
-			isDirectoryStub.resolves(false)
-
 			setRuntimeHooksDir(runtimeHooksDir)
 
 			const result = await getAllHooksDirs()
-			result.should.not.containEql(runtimeHooksDir)
+			result.should.eql([path.join(tempDir, "Documents", "Cline", "Hooks")])
 		})
 	})
 })

@@ -126,7 +126,7 @@ describe("selectNextProvider", () => {
 		})
 	})
 
-	it("chooses the earliest keyed fallback cooldown when every backup is waiting", () => {
+	it("returns the keyed cooling backups in priority order when every backup is waiting", () => {
 		expect(
 			select({
 				configuredOrder: ["nvidia", "groq", "gemini"],
@@ -138,7 +138,7 @@ describe("selectNextProvider", () => {
 				]),
 				now: () => 100,
 			}),
-		).toEqual({ kind: "cooling", provider: "groq", retryAt: 140 })
+		).toEqual({ kind: "cooling", providers: ["nvidia", "groq"] })
 	})
 })
 

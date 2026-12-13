@@ -1,10 +1,13 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
+import { RetryWithProviderRequest } from "@shared/proto/cline/task"
 import type { Mode } from "@shared/storage/types"
 import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
 import type React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ProviderCooldown, useCooldownClock } from "@/components/chat/ProviderCooldown"
+import { ProviderRecoveryAction } from "@/components/chat/ProviderRecoveryAction"
+import { TaskServiceClient } from "@/services/grpc-client"
 import { useExtensionState } from "../../../../../context/ExtensionStateContext"
 import { ButtonActionType, getButtonConfigFromState } from "../../shared/buttonConfig"
 import type { ChatState, MessageHandlers } from "../../types/chatTypes"
@@ -22,7 +25,7 @@ interface ActionButtonsProps {
  */
 export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, chatState, mode, messageHandlers }) => {
 	const { inputValue, selectedImages, selectedFiles, setSendingDisabled } = chatState
-	const { apiConfiguration, turnState, foregroundCommandRunning, providerRetryAt } = useExtensionState()
+	const { apiConfiguration, turnState, foregroundCommandRunning, providerRetryAt, providerRecovery } = useExtensionState()
 
 	// Tracks the ask the user last acted on. Clicking a footer button latches this so the
 	// buttons disable immediately (and survive the trailing bookkeeping re-renders before the
@@ -80,8 +83,8 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 		}
 	}, [lastMessage?.type, lastMessage?.say, secondLastMessage?.ask, chatState])
 
-	const handleActionClick = useCallback(
-		(action: ButtonActionType, text?: string, images?: string[], files?: string[]) => {
+	const runAction = useCallback(
+		async (action: () => Promise<unknown>) => {
 			if (processedAskRef.current === askIdentity) {
 				return
 			}
@@ -89,16 +92,25 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 			processedAskRef.current = askIdentity
 			bumpRender((n) => n + 1)
 
-			void messageHandlers.executeButtonAction(action, text, images, files).catch(() => {
+			try {
+				await action()
+			} catch (error) {
 				// Re-enable on error so the user is not stuck; a later ask would clear the latch
 				// on its own, but failures keep the same ask.
 				if (processedAskRef.current === askIdentity) {
 					processedAskRef.current = undefined
 					bumpRender((n) => n + 1)
 				}
-			})
+				throw error
+			}
 		},
-		[messageHandlers, askIdentity],
+		[askIdentity],
+	)
+	const handleActionClick = useCallback(
+		(action: ButtonActionType, text?: string, images?: string[], files?: string[]) => {
+			void runAction(() => messageHandlers.executeButtonAction(action, text, images, files)).catch(() => {})
+		},
+		[messageHandlers, runAction],
 	)
 
 	// Keyboard event handler
@@ -132,11 +144,34 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 	}
 
 	const opacity = canInteract || isStreaming ? 1 : 0.5
+	const recovery =
+		primaryAction === "retry" && turnState?.phase === "error" && providerRecovery?.turnSeq === turnState.seq
+			? providerRecovery
+			: undefined
 
 	return (
 		<div className="flex flex-col gap-1 px-3.5" style={{ opacity }}>
 			{provider && retryAt !== undefined && (
 				<ProviderCooldown label={`${provider} is rate limited`} remainingMs={retryAt - now} />
+			)}
+			{recovery && (
+				<ProviderRecoveryAction
+					disabled={!canInteract}
+					key={recovery.turnSeq}
+					onRetry={(providerId) =>
+						runAction(() =>
+							TaskServiceClient.retryWithProvider(
+								RetryWithProviderRequest.create({
+									taskId: recovery.taskId,
+									turnSeq: recovery.turnSeq,
+									providerId,
+								}),
+							),
+						)
+					}
+					providers={recovery.providers}
+					retryTimes={providerRetryAt}
+				/>
 			)}
 			<div className="flex">
 				{primaryText && primaryAction && (

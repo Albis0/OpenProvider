@@ -76,6 +76,7 @@ function makeHarness(
 		}
 		const outcome = await coordinator.handleRateLimit({
 			failedProviderId: providerId,
+			taskId: "task-1",
 			summary: classification.summary,
 			kind: classification.kind,
 			retryAfterMs: classification.retryAfterMs,
@@ -219,8 +220,44 @@ describe("failover chain, from a real provider error", () => {
 			expect(bannerPayloads(pair.messages).at(-1)).toMatchObject({
 				summary: expect.stringMatching(/were on cooldown/),
 				unavailable: true,
-				nextBackup: "nvidia",
 			})
+			expect(pair.coordinator.getRecoveryProviders("task-1")).toEqual(["nvidia"])
+		})
+
+		it("resumes the same task once on a cooled backup after an explicit retry", async () => {
+			const pair = makeHarness({ withKeys: ["nvidia", "groq"], order: ["nvidia", "groq"] })
+			const error = Object.assign(new Error("Rate limited"), { statusCode: 429, retryAfterMs: 3000 })
+			await pair.fail(error, "nvidia")
+			await pair.fail(new Error(NVIDIA_RATE_LIMIT), "groq")
+
+			expect(await pair.coordinator.retryWithBackup("task-1", "nvidia", () => true)).toBe(false)
+			pair.setNow(1_003_000)
+			expect(await pair.coordinator.retryWithBackup("other-task", "nvidia", () => true)).toBe(false)
+			expect(await pair.coordinator.retryWithBackup("task-1", "gemini", () => true)).toBe(false)
+
+			const resume = vi.fn(() => true)
+			const retry = pair.coordinator.retryWithBackup("task-1", "nvidia", resume)
+			expect(await pair.coordinator.retryWithBackup("task-1", "nvidia", () => true)).toBe(false)
+			expect(await retry).toBe(true)
+			expect(pair.config().actModeApiProvider).toBe("nvidia")
+			expect(resume).toHaveBeenCalledOnce()
+			expect(pair.resumed()).toBe(1)
+			expect(pair.coordinator.getRecoveryProviders("task-1")).toEqual([])
+		})
+
+		it("rechecks credentials and the failed turn before resuming", async () => {
+			const keys = ["nvidia", "groq"]
+			const pair = makeHarness({ withKeys: keys, order: ["nvidia", "groq"] })
+			await pair.fail(new Error(NVIDIA_RATE_LIMIT), "nvidia")
+			await pair.fail(new Error(NVIDIA_RATE_LIMIT), "groq")
+			pair.setNow(1_120_000)
+
+			keys.shift()
+			expect(await pair.coordinator.retryWithBackup("task-1", "nvidia", () => true)).toBe(false)
+			keys.push("nvidia")
+			expect(await pair.coordinator.retryWithBackup("task-1", "nvidia", () => false)).toBe(false)
+			expect(pair.resumed()).toBe(1)
+			expect(bannerPayloads(pair.messages).at(-1)).toMatchObject({ unavailable: true })
 		})
 
 		it("honors the provider's reported delay in both the countdown and fallback", async () => {

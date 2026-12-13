@@ -15,5 +15,4 @@ export interface ProviderFailoverNotice {
 	to: string
 	summary: string
 	unavailable?: true
-	nextBackup?: string
 }

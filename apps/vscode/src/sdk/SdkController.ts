@@ -69,7 +69,7 @@ import {
 } from "./sdk-checkpoints"
 import { SdkCompactionCoordinator } from "./sdk-compaction-coordinator"
 import { SdkDiffEditCoordinator } from "./sdk-diff-edit-coordinator"
-import { SdkFollowupCoordinator } from "./sdk-followup-coordinator"
+import { SdkFollowupCoordinator, TASK_RESUMPTION_PROMPT } from "./sdk-followup-coordinator"
 import { SdkForegroundCommandCoordinator } from "./sdk-foreground-command-coordinator"
 import { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
 import { SdkMcpCoordinator } from "./sdk-mcp-coordinator"
@@ -1039,6 +1039,7 @@ export class Controller {
 		try {
 			const outcome = await this.failover.handleRateLimit({
 				failedProviderId: providerId,
+				taskId: this.task?.taskId,
 				summary: classification.summary,
 				kind: classification.kind,
 				retryAfterMs: classification.retryAfterMs,
@@ -1410,6 +1411,36 @@ export class Controller {
 		// Clear the previous turn's completion signal so this new turn's phase is computed fresh.
 		this.messageTranslatorState.clearTurnOutcome()
 		await this.followups.askResponse(prompt, images, files, this.task?.taskState?.askResponse, turnStateBefore.phase)
+	}
+
+	async retryWithProvider(taskId: string, turnSeq: number, providerId: string): Promise<void> {
+		const isCurrentTurn = () => {
+			const turn = this.turnStateTracker.get()
+			return this.task?.taskId === taskId && turn.phase === "error" && turn.seq === turnSeq
+		}
+		const resume = () => {
+			const session = this.sessions.getActiveSession()
+			const runtimeProvider = this.getSessionProviderId(taskId)
+			if (
+				!isCurrentTurn() ||
+				!session ||
+				session.isRunning ||
+				!runtimeProvider ||
+				toLegacyApiProvider(runtimeProvider) !== toLegacyApiProvider(providerId)
+			) {
+				return false
+			}
+			this.turnStateTracker.set("streaming")
+			this.resetMessageTranslatorAndFence()
+			this.sessions.setRunning(true)
+			this.sessions.fireAndForgetSend(session.sdkHost, session.sessionId, TASK_RESUMPTION_PROMPT)
+			return true
+		}
+		const resumed = isCurrentTurn() && (await this.failover.retryWithBackup(taskId, providerId, resume))
+		await this.postStateToWebview().catch((error) => Logger.warn("[SdkController] Failed to post fallback retry:", error))
+		if (!resumed) {
+			throw new Error("This fallback is no longer available for the failed turn.")
+		}
 	}
 
 	async editMessageAndRegenerate(input: {
@@ -2097,14 +2128,21 @@ export class Controller {
 			// out-of-order state pushes and fence traffic from a previous task/render. Sampled
 			// synchronously here (no await between sampling and return).
 			const minter = this.messageTranslatorState.getMinter()
+			const turnState = this.turnStateTracker.get()
+			const taskId = this.task?.taskId
+			const recoveryProviders = taskId && turnState.phase === "error" ? this.failover.getRecoveryProviders(taskId) : []
 			return {
 				...state,
 				providerRetryAt: this.failover.getProviderRetryTimes(),
+				providerRecovery:
+					taskId && recoveryProviders.length > 0
+						? { taskId, turnSeq: turnState.seq, providers: recoveryProviders }
+						: null,
 				currentTaskItem: this.task?.taskId
 					? processedTaskHistory.find((item) => item.id === this.task?.taskId)
 					: undefined,
 				taskHistory: processedTaskHistory,
-				turnState: this.turnStateTracker.get(),
+				turnState,
 				queuedPrompts,
 				stateVersion: minter.nextSeq(),
 				epoch: minter.epoch,

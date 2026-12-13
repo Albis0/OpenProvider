@@ -1,4 +1,4 @@
-import type { ClineMessage, TurnState } from "@shared/ExtensionMessage"
+import type { ClineMessage, ExtensionState, TurnState } from "@shared/ExtensionMessage"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { describe, expect, it, vi } from "vitest"
@@ -15,7 +15,9 @@ vi.mock("@vscode/webview-ui-toolkit/react", () => ({
 }))
 
 const mockTurnState = vi.fn<() => TurnState | undefined>(() => undefined)
-const mockCooldownState = vi.fn<() => { providerRetryAt?: Record<string, number> }>(() => ({}))
+const mockCooldownState = vi.fn<() => Pick<ExtensionState, "providerRetryAt" | "providerRecovery">>(() => ({}))
+const retryWithProvider = vi.hoisted(() => vi.fn())
+vi.mock("@/services/grpc-client", () => ({ TaskServiceClient: { retryWithProvider } }))
 vi.mock("../../../../../context/ExtensionStateContext", () => ({
 	useExtensionState: () => ({
 		turnState: mockTurnState(),
@@ -50,7 +52,7 @@ describe("ActionButtons", () => {
 	it("shows a live countdown beside Retry for the provider in the active mode", () => {
 		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
 		try {
-			mockTurnState.mockReturnValue({ phase: "error", anchorTs: 2 })
+			mockTurnState.mockReturnValue({ phase: "error", anchorTs: 2, seq: 2 })
 			mockCooldownState.mockReturnValue({
 				providerRetryAt: { gemini: Date.now() + 90_000, nvidia: Date.now() + 2_000 },
 			})
@@ -72,6 +74,54 @@ describe("ActionButtons", () => {
 			rerender(<ActionButtons {...props} mode="plan" />)
 			expect(screen.getByText("gemini is rate limited · cooldown ends in 1m 28s")).toBeInTheDocument()
 		} finally {
+			mockCooldownState.mockReset()
+			mockTurnState.mockReset()
+			vi.useRealTimers()
+		}
+	})
+
+	it("updates the fallback forecast and retries the same failed turn once a backup is ready", async () => {
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+		try {
+			mockTurnState.mockReturnValue({ phase: "error", anchorTs: 2, seq: 7 })
+			const providerRecovery = { taskId: "task-1", turnSeq: 7, providers: ["gemini", "groq"] as const }
+			const start = Date.now()
+			mockCooldownState.mockReturnValue({
+				providerRecovery: { ...providerRecovery, providers: [...providerRecovery.providers] },
+				providerRetryAt: { gemini: start + 5000, groq: start + 2000 },
+			})
+			const task: ClineMessage = { ts: 1, type: "say", say: "task" }
+			const failed: ClineMessage = { ts: 2, type: "ask", ask: "api_req_failed" }
+			const props = {
+				chatState: makeChatState(),
+				messageHandlers: { executeButtonAction: vi.fn() } as unknown as MessageHandlers,
+				messages: [task, failed],
+				mode: "act" as const,
+				task,
+			}
+			const { rerender } = render(<ActionButtons {...props} />)
+			expect(screen.getByText("Earliest fallback · groq · cooldown ends in 2s")).toBeInTheDocument()
+			expect(screen.queryByRole("button", { name: /Retry with/ })).not.toBeInTheDocument()
+
+			mockCooldownState.mockReturnValue({
+				providerRecovery: { ...providerRecovery, providers: [...providerRecovery.providers] },
+				providerRetryAt: { gemini: start + 5000, groq: start + 7000 },
+			})
+			rerender(<ActionButtons {...props} />)
+			expect(screen.getByText("Earliest fallback · gemini · cooldown ends in 5s")).toBeInTheDocument()
+			act(() => vi.advanceTimersByTime(5000))
+			retryWithProvider.mockResolvedValue({})
+			await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry with gemini" })))
+			expect(retryWithProvider).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ taskId: "task-1", turnSeq: 7, providerId: "gemini" }),
+			)
+			expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled()
+
+			mockTurnState.mockReturnValue({ phase: "error", anchorTs: 3, seq: 8 })
+			rerender(<ActionButtons {...props} />)
+			expect(screen.queryByRole("button", { name: /Retry with/ })).not.toBeInTheDocument()
+		} finally {
+			retryWithProvider.mockReset()
 			mockCooldownState.mockReset()
 			mockTurnState.mockReset()
 			vi.useRealTimers()
@@ -108,7 +158,7 @@ describe("ActionButtons", () => {
 		// "create file" asks return the same object. Clicking the first latches a
 		// local processing flag; the latch must clear when the next ask arrives so
 		// the user can act on it.
-		mockTurnState.mockReturnValue({ phase: "awaiting_approval", anchorTs: 1 })
+		mockTurnState.mockReturnValue({ phase: "awaiting_approval", anchorTs: 1, seq: 1 })
 		const executeButtonAction = vi.fn().mockResolvedValue(undefined)
 		const messageHandlers = {
 			executeButtonAction,
@@ -134,7 +184,7 @@ describe("ActionButtons", () => {
 		// A second create-file ask arrives. Its config is the same object as the
 		// first, but the anchored timestamp changes — buttons must re-enable.
 		const secondAsk = fileApprovalAsk(2, "/notes2.txt")
-		mockTurnState.mockReturnValue({ phase: "awaiting_approval", anchorTs: 2 })
+		mockTurnState.mockReturnValue({ phase: "awaiting_approval", anchorTs: 2, seq: 2 })
 		rerender(<ActionButtons {...props} messages={[task, secondAsk]} />)
 
 		expect(screen.getByRole("button", { name: "Save" })).not.toBeDisabled()
