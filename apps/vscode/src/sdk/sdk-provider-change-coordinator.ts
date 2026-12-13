@@ -41,7 +41,7 @@ function providerForMode(config: ApiConfiguration, mode: Mode): string | undefin
 export class SdkProviderChangeCoordinator {
 	constructor(private readonly options: SdkProviderChangeCoordinatorOptions) {}
 
-	handleApiConfigurationChanged(previous: ApiConfiguration, next: ApiConfiguration): void {
+	handleApiConfigurationChanged(previous: ApiConfiguration, next: ApiConfiguration): Promise<void> | undefined {
 		const mode = this.getCurrentMode()
 		const previousProvider = providerForMode(previous, mode)
 		const nextProvider = providerForMode(next, mode)
@@ -60,7 +60,7 @@ export class SdkProviderChangeCoordinator {
 			`[SdkController] Active provider changed for ${mode}: ${previousProvider ?? "none"} -> ${nextProvider ?? "none"}`,
 		)
 
-		this.options.rebuilds.request("provider", () => this.restartActiveSessionForProviderChange())
+		return this.options.rebuilds.request("provider", () => this.restartActiveSessionForProviderChange())
 	}
 
 	async restartActiveSessionForProviderChange(): Promise<void> {

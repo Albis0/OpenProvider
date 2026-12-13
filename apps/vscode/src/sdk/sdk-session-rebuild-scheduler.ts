@@ -7,19 +7,31 @@ export interface SdkSessionRebuildSchedulerOptions {
 	sessions: Pick<SdkSessionLifecycle, "getActiveSession">
 }
 
+interface PendingRebuild {
+	rebuild: () => Promise<void>
+	resolve: () => void
+}
+
 /** Serializes passive session rebuilds and drains them only while the session is idle. */
 export class SdkSessionRebuildScheduler {
-	private readonly pending = new Map<SessionRebuildReason, () => Promise<void>>()
+	private readonly pending = new Map<SessionRebuildReason, PendingRebuild>()
 	private drainInFlight: Promise<void> | undefined
 
 	constructor(private readonly options: SdkSessionRebuildSchedulerOptions) {}
 
-	request(reason: SessionRebuildReason, rebuild: () => Promise<void>): void {
-		this.pending.set(reason, rebuild)
+	/** Resolves after the request runs or is superseded. */
+	request(reason: SessionRebuildReason, rebuild: () => Promise<void>): Promise<void> {
+		const previous = this.pending.get(reason)
+		const completion = new Promise<void>((resolve) => {
+			this.pending.set(reason, { rebuild, resolve })
+		})
+		previous?.resolve()
 		this.drainIfIdle()
+		return completion
 	}
 
 	cancel(reason: SessionRebuildReason): void {
+		this.pending.get(reason)?.resolve()
 		this.pending.delete(reason)
 	}
 
@@ -55,7 +67,7 @@ export class SdkSessionRebuildScheduler {
 
 	private drainIfIdle(): void {
 		const activeSession = this.options.sessions.getActiveSession()
-		if (this.drainInFlight || this.pending.size === 0 || !activeSession || activeSession.isRunning) {
+		if (this.drainInFlight || this.pending.size === 0 || activeSession?.isRunning) {
 			return
 		}
 
@@ -63,7 +75,9 @@ export class SdkSessionRebuildScheduler {
 			while (this.pending.size > 0) {
 				const activeSession = this.options.sessions.getActiveSession()
 				if (!activeSession) {
-					this.pending.clear()
+					for (const reason of this.pending.keys()) {
+						this.cancel(reason)
+					}
 					return
 				}
 				if (activeSession.isRunning) {
@@ -74,13 +88,15 @@ export class SdkSessionRebuildScheduler {
 				if (!next) {
 					return
 				}
-				const [reason, rebuild] = next
+				const [reason, { rebuild, resolve }] = next
 				this.pending.delete(reason)
 
 				try {
 					await rebuild()
 				} catch (error) {
 					Logger.error(`[SdkController] Failed scheduled ${reason} session rebuild:`, error)
+				} finally {
+					resolve()
 				}
 			}
 		}

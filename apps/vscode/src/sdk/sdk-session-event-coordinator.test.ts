@@ -428,7 +428,7 @@ describe("SdkSessionEventCoordinator", () => {
 			expect(options.setTurnPhase).not.toHaveBeenCalled()
 		})
 
-		it("keeps the turn open so the retry on the new provider can run", async () => {
+		it("keeps the turn open and releases the old session when the SDK reports it idle", async () => {
 			const { coordinator, options } = makeCoordinator({
 				handleProviderFailure: async () => true,
 				translation: { messages: failureMessages(RATE_LIMIT), sessionEnded: false, turnComplete: true },
@@ -437,6 +437,14 @@ describe("SdkSessionEventCoordinator", () => {
 			await coordinator.handleSessionEvent(errorEvent)
 
 			expect(options.sessions.setRunning).not.toHaveBeenCalledWith(false)
+
+			await coordinator.handleSessionEvent({
+				type: "status",
+				payload: { sessionId: "session-123", status: "idle" },
+			})
+
+			expect(options.sessions.setRunning).toHaveBeenCalledWith(false)
+			expect(options.setTurnPhase).not.toHaveBeenCalled()
 		})
 
 		it("leaves an unrelated message in the same batch alone", async () => {

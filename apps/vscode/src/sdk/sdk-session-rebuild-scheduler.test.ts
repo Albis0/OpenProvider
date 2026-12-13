@@ -23,23 +23,38 @@ describe("SdkSessionRebuildScheduler", () => {
 		const first = vi.fn().mockResolvedValue(undefined)
 		const latest = vi.fn().mockResolvedValue(undefined)
 
-		scheduler.request("provider", first)
-		scheduler.request("provider", latest)
+		const superseded = scheduler.request("provider", first)
+		const completion = scheduler.request("provider", latest)
+		await superseded
+		expect(latest).not.toHaveBeenCalled()
+
 		activeSession.isRunning = false
 		scheduler.sessionBecameIdle()
-		await scheduler.waitUntilSettled()
+		await completion
 
 		expect(first).not.toHaveBeenCalled()
 		expect(latest).toHaveBeenCalledOnce()
 	})
 
-	it("leaves pending work dormant when there is no active session", async () => {
+	it("settles without rebuilding when there is no active session", async () => {
 		const scheduler = new SdkSessionRebuildScheduler({ sessions: { getActiveSession: () => undefined } })
 		const rebuild = vi.fn().mockResolvedValue(undefined)
 
-		scheduler.request("provider", rebuild)
-		await Promise.resolve()
+		await scheduler.request("provider", rebuild)
 
+		expect(rebuild).not.toHaveBeenCalled()
+	})
+
+	it("releases a waiting caller when a queued rebuild is cancelled", async () => {
+		const activeSession = { isRunning: true }
+		const scheduler = makeScheduler(activeSession)
+		const rebuild = vi.fn().mockResolvedValue(undefined)
+		const cancelled = scheduler.request("provider", rebuild)
+		scheduler.cancel("provider")
+		await cancelled
+
+		activeSession.isRunning = false
+		scheduler.sessionBecameIdle()
 		expect(rebuild).not.toHaveBeenCalled()
 	})
 

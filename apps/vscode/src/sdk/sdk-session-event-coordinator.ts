@@ -109,6 +109,13 @@ export class SdkSessionEventCoordinator {
 			return
 		}
 
+		if (event.type === "status" && event.payload.status === "idle") {
+			// Queued prompts have no outstanding send promise when their turn ends.
+			// The SDK's idle event releases any rebuild waiting on that turn.
+			this.options.sessions.setRunning(false)
+			return
+		}
+
 		if (event.type === "pending_prompts") {
 			this.options.postStateToWebview().catch((err) => {
 				Logger.error("[SdkController] Failed to post pending-prompt state update:", err)
@@ -145,8 +152,8 @@ export class SdkSessionEventCoordinator {
 				return
 			}
 			if (switched) {
-				// The task is alive on another provider, so the dead-end error is
-				// dropped and the turn is not closed.
+				// Keep the turn open while the fallback rebuild waits for the SDK
+				// to finish saving the failed run and become idle.
 				//
 				// An agent error is translated into three separate messages, not
 				// one: `say:"error"` from the tool path, `say:"api_req_started"`

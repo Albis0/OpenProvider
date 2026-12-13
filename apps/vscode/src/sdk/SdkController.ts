@@ -421,9 +421,7 @@ export class Controller {
 					// provider's quota on a problem that travels with the request,
 					// and would land on the new provider unrepaired anyway.
 				} else if (await this.tryFailoverOnProviderFailure(error, providerId, sessionId)) {
-					// Switched providers and resumed the turn; the failover path
-					// already told the user what happened, so the error is not
-					// surfaced as a dead end.
+					// The scheduled handoff will report whether the turn could resume.
 				} else {
 					this.captureProviderFailure({
 						sessionId,
@@ -527,7 +525,7 @@ export class Controller {
 			getApiConfiguration: () => this.stateManager.getApiConfiguration(),
 			applyApiConfiguration: (next, previous) => {
 				this.stateManager.setApiConfiguration(next)
-				this.handleApiConfigurationChanged(previous, next)
+				return this.providerChanges.handleApiConfigurationChanged(previous, next)
 			},
 			// The same key resolution the session factory uses at startup, so a
 			// provider is only chosen if it would actually be able to run.
@@ -545,9 +543,7 @@ export class Controller {
 				await this.mode.waitForPendingRebuild()
 				await this.sessionRebuilds.waitUntilSettled()
 			},
-			// An empty prompt resumes the interrupted turn rather than adding a
-			// new user message — the same thing the Retry button does.
-			resumeTurn: () => this.askResponse(),
+			resumeTurn: (providerId) => this.resumeOnProvider(providerId),
 			askQuestion: (question, options) =>
 				this.interactions.handleAskQuestion(question, options, undefined, { requireExplicitChoice: true }),
 			cooldownStorage: {
@@ -640,10 +636,7 @@ export class Controller {
 			sessionConfigBuilder: this.sessionConfigBuilder,
 			buildStartSessionInput,
 			createHistoryItemFromSession,
-			clearTask: async () => {
-				this.pendingClineAuthRetryPrompt = undefined
-				await this.taskControl.clearTask()
-			},
+			clearTask: () => this.clearSdkTask(),
 			setTask: (task) => {
 				this.task = task
 			},
@@ -1025,13 +1018,8 @@ export class Controller {
 	 * when the send itself rejects). Keeping one entry means the ask/auto/stop
 	 * policy and the loop guards cannot disagree between paths.
 	 *
-	 * Returns true when the turn has been moved onto another provider and
-	 * resumed — the caller then skips the normal error surfacing, because the
-	 * task is still running.
-	 *
-	 * Returns false for every other case (not worth failing over, disabled,
-	 * nothing left to switch to, or the switch itself failed), leaving the
-	 * pre-existing error path untouched.
+	 * Returns true when failover schedules a handoff and takes ownership of
+	 * resuming the turn or reporting the failure after the rebuild.
 	 */
 	private async tryFailoverOnProviderFailure(
 		error: unknown,
@@ -1054,13 +1042,26 @@ export class Controller {
 			return false
 		}
 
+		const task = this.task
+		const epoch = this.messageTranslatorState.getMinter().epoch
 		try {
 			const outcome = await this.failover.handleRateLimit({
 				failedProviderId: providerId,
-				taskId: this.task?.taskId,
+				taskId: task?.taskId,
 				summary: classification.summary,
 				kind: classification.kind,
 				retryAfterMs: classification.retryAfterMs,
+				isCurrentTurn: () =>
+					!!task &&
+					task === this.task &&
+					this.messageTranslatorState.getMinter().epoch === epoch &&
+					this.turnStateTracker.currentPhase !== "resumable",
+				onResumeFailed: () => {
+					this.turnStateTracker.set("error")
+					void this.postStateToWebview().catch((error) =>
+						Logger.warn("[SdkController] Failed to post provider failover error:", error),
+					)
+				},
 			})
 			if (outcome.kind !== "switched") {
 				return false
@@ -1389,11 +1390,17 @@ export class Controller {
 	}
 
 	async clearTask(): Promise<void> {
-		this.pendingClineAuthRetryPrompt = undefined
 		// No active task — UI returns to idle (input enabled, no buttons/thinking).
 		this.turnStateTracker.set("idle")
-		await this.taskControl.clearTask()
+		await this.clearSdkTask()
 		await this.postStateToWebview()
+	}
+
+	private clearSdkTask(): Promise<void> {
+		this.pendingClineAuthRetryPrompt = undefined
+		this.messageTranslatorState.getMinter().bumpEpoch()
+		this.sessionRebuilds.cancel("provider")
+		return this.taskControl.clearTask()
 	}
 
 	async handleTaskCreation(prompt: string): Promise<void> {
@@ -1436,29 +1443,32 @@ export class Controller {
 			const turn = this.turnStateTracker.get()
 			return this.task?.taskId === taskId && turn.phase === "error" && turn.seq === turnSeq
 		}
-		const resume = () => {
-			const session = this.sessions.getActiveSession()
-			const runtimeProvider = this.getSessionProviderId(taskId)
-			if (
-				!isCurrentTurn() ||
-				!session ||
-				session.isRunning ||
-				!runtimeProvider ||
-				toLegacyApiProvider(runtimeProvider) !== toLegacyApiProvider(providerId)
-			) {
-				return false
-			}
-			this.turnStateTracker.set("streaming")
-			this.resetMessageTranslatorAndFence()
-			this.sessions.setRunning(true)
-			this.sessions.fireAndForgetSend(session.sdkHost, session.sessionId, TASK_RESUMPTION_PROMPT)
-			return true
-		}
+		const resume = () => isCurrentTurn() && this.resumeOnProvider(providerId)
 		const resumed = isCurrentTurn() && (await this.failover.retryWithBackup(taskId, providerId, resume))
 		await this.postStateToWebview().catch((error) => Logger.warn("[SdkController] Failed to post fallback retry:", error))
 		if (!resumed) {
 			throw new Error("This fallback is no longer available for the failed turn.")
 		}
+	}
+
+	private resumeOnProvider(providerId: string): boolean {
+		const session = this.sessions.getActiveSession()
+		const runtimeProvider = this.getSessionProviderId()
+		if (
+			!session ||
+			session.sessionId !== this.task?.taskId ||
+			session.isRunning ||
+			!runtimeProvider ||
+			toLegacyApiProvider(runtimeProvider) !== toLegacyApiProvider(providerId)
+		) {
+			return false
+		}
+		this.turnStateTracker.set("streaming")
+		this.messageTranslatorState.clearTurnOutcome()
+		this.resetMessageTranslatorAndFence()
+		this.sessions.setRunning(true)
+		this.sessions.fireAndForgetSend(session.sdkHost, session.sessionId, TASK_RESUMPTION_PROMPT)
+		return true
 	}
 
 	async editMessageAndRegenerate(input: {

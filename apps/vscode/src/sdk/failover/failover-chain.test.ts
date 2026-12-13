@@ -1,6 +1,7 @@
 import type { ApiConfiguration, ApiProvider } from "@shared/api"
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { SdkSessionRebuildScheduler, type SdkSessionRebuildSchedulerOptions } from "../sdk-session-rebuild-scheduler"
 import { classifyFailure } from "./failure-classifier"
 import { SdkFailoverCoordinator } from "./sdk-failover-coordinator"
 
@@ -29,23 +30,24 @@ interface Harness {
 	config: () => ApiConfiguration
 	resumed: () => number
 	setNow: (ms: number) => void
-	/** Replaces the resume, so a slow one can be observed mid-flight. */
-	setResumeTurn: (fn: () => Promise<void>) => void
 	/** Mirrors SdkController.tryFailoverOnProviderFailure. */
 	fail: (error: unknown, providerId: string) => Promise<boolean>
 }
 
 function makeHarness(
-	options: { mode?: "ask" | "auto" | "stop"; order?: ApiProvider[]; withKeys?: string[]; answer?: string } = {},
+	options: {
+		mode?: "ask" | "auto" | "stop"
+		order?: ApiProvider[]
+		withKeys?: string[]
+		answer?: string
+		scheduleRebuild?: (next: ApiConfiguration) => Promise<void>
+	} = {},
 ): Harness {
 	const withKeys = options.withKeys ?? ["nvidia", "groq", "gemini"]
 	let config: ApiConfiguration = { actModeApiProvider: "nvidia" } as ApiConfiguration
 	const messages: ClineMessage[] = []
 	let resumed = 0
 	let now = 1_000_000
-	let resumeTurn: () => Promise<void> = async () => {
-		resumed += 1
-	}
 
 	const coordinator = new SdkFailoverCoordinator({
 		getFailoverMode: () => options.mode ?? "auto",
@@ -54,12 +56,16 @@ function makeHarness(
 		getApiConfiguration: () => config,
 		applyApiConfiguration: (next) => {
 			config = next
+			return options.scheduleRebuild?.(next)
 		},
 		hasCredentials: (providerId) => withKeys.includes(providerId),
 		normalizeSwitch: (_previous, next) => next,
 		emitMessages: (batch) => messages.push(...batch),
 		waitForPendingRebuilds: async () => {},
-		resumeTurn: () => resumeTurn(),
+		resumeTurn: () => {
+			resumed += 1
+			return true
+		},
 		askQuestion: async () => options.answer ?? "Switch to groq",
 		now: () => now,
 	})
@@ -91,9 +97,6 @@ function makeHarness(
 		resumed: () => resumed,
 		setNow: (ms) => {
 			now = ms
-		},
-		setResumeTurn: (fn) => {
-			resumeTurn = fn
 		},
 		fail,
 	}
@@ -304,26 +307,29 @@ describe("failover chain, from a real provider error", () => {
 			expect(banner?.to).toBe("")
 		})
 
-		it("resumes outside the caller, so an event handler is never blocked", async () => {
-			// switchTo must return before the resume finishes. Awaiting the resume
-			// inside the session-event handler deadlocks: the retry's own events
-			// cannot be processed while the handler that started it is still
-			// waiting on them.
-			let resumeReleased: (() => void) | undefined
-			const gate = new Promise<void>((resolve) => {
-				resumeReleased = resolve
+		it("waits for the queued rebuild without blocking the failing session's event handler", async () => {
+			const session = { isRunning: true } as NonNullable<
+				ReturnType<SdkSessionRebuildSchedulerOptions["sessions"]["getActiveSession"]>
+			>
+			const scheduler = new SdkSessionRebuildScheduler({ sessions: { getActiveSession: () => session } })
+			const rebuild = vi.fn().mockResolvedValue(undefined)
+			const slow = makeHarness({
+				scheduleRebuild: () => scheduler.request("provider", rebuild),
 			})
-
-			const slow = makeHarness()
-			slow.coordinator.beginTurn()
-			slow.setResumeTurn(() => gate)
 
 			const outcome = await slow.fail(new Error(NVIDIA_RATE_LIMIT), "nvidia")
 
-			// Returned while the resume is still pending.
 			expect(outcome).toBe(true)
 			expect(slow.config().actModeApiProvider).toBe("groq")
-			resumeReleased?.()
+			expect(rebuild).not.toHaveBeenCalled()
+			expect(slow.resumed()).toBe(0)
+			expect(bannerPayloads(slow.messages)).toEqual([])
+
+			session.isRunning = false
+			scheduler.sessionBecameIdle()
+			await vi.waitFor(() => expect(slow.resumed()).toBe(1))
+			expect(rebuild).toHaveBeenCalledOnce()
+			expect(bannerPayloads(slow.messages)).toEqual([{ from: "nvidia", to: "groq", summary: NVIDIA_RATE_LIMIT }])
 		})
 	})
 
@@ -376,7 +382,7 @@ describe("classifier and coordinator agree", () => {
 			normalizeSwitch: (_p, n) => n,
 			emitMessages: () => {},
 			waitForPendingRebuilds: async () => {},
-			resumeTurn: async () => {},
+			resumeTurn: () => true,
 			askQuestion,
 		})
 

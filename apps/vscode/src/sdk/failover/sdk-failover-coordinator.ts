@@ -25,8 +25,8 @@ export interface SdkFailoverCoordinatorOptions {
 	getFailoverOrder: () => readonly ApiProvider[] | undefined
 	getMode: () => Mode
 	getApiConfiguration: () => ApiConfiguration
-	/** Persists the config and triggers the provider-change session restart. */
-	applyApiConfiguration: (next: ApiConfiguration, previous: ApiConfiguration) => void
+	/** Persists the config and returns the scheduled provider rebuild's completion. */
+	applyApiConfiguration: (next: ApiConfiguration, previous: ApiConfiguration) => Promise<void> | void
 	/** True when the provider has usable credentials. */
 	hasCredentials: (providerId: string, config: ApiConfiguration) => boolean
 	/** Normalizes the model id for the newly selected provider. */
@@ -36,11 +36,8 @@ export interface SdkFailoverCoordinatorOptions {
 	emitMessages: (messages: ClineMessage[]) => void
 	/** Waits for the provider-change session restart to settle. */
 	waitForPendingRebuilds: () => Promise<void>
-	/**
-	 * Resumes the interrupted turn on the newly selected provider. This is the
-	 * same entry point the "Retry" button uses (`askResponse` with no prompt).
-	 */
-	resumeTurn: () => Promise<void>
+	/** Dispatches the interrupted turn once the expected provider is active. */
+	resumeTurn: (provider: ApiProvider) => boolean
 	/**
 	 * Asks the user a question with preset answers and waits. Reuses the SDK's
 	 * existing follow-up mechanism, which already renders options as buttons and
@@ -65,6 +62,8 @@ export interface FailoverAttempt {
 	kind?: FailureKind
 	/** How long the provider asked us to wait, when it said. */
 	retryAfterMs?: number
+	isCurrentTurn?: () => boolean
+	onResumeFailed?: () => void
 }
 
 export type FailoverOutcome =
@@ -81,6 +80,7 @@ const MAX_DATE_MS = 8_640_000_000_000_000
 
 interface ProviderSwitchPlan {
 	provider: ApiProvider
+	mode: Mode
 	previous: ApiConfiguration
 	config: ApiConfiguration
 	modelId?: string
@@ -215,15 +215,7 @@ export class SdkFailoverCoordinator {
 		const plan = this.planSwitch(provider, recovery.mode, this.options.getApiConfiguration())
 		return this.switchTo(plan, attempt, () => {
 			const config = this.options.getApiConfiguration()
-			const active = recovery.mode === "plan" ? config.planModeApiProvider : config.actModeApiProvider
-			return (
-				this.options.getMode() === recovery.mode &&
-				this.options.getFailoverMode() !== "stop" &&
-				active === provider &&
-				this.options.hasCredentials(provider, config) &&
-				!this.readCooldowns().has(provider) &&
-				resume()
-			)
+			return this.options.hasCredentials(provider, config) && !this.readCooldowns().has(provider) && resume()
 		})
 	}
 
@@ -332,7 +324,18 @@ export class SdkFailoverCoordinator {
 			plan = updatedPlan
 		}
 
-		void this.switchTo(plan, attempt)
+		if (attempt.isCurrentTurn?.() === false) {
+			return { kind: "declined" }
+		}
+		const resume = () => {
+			this.isRetrying = true
+			try {
+				return this.options.resumeTurn(plan.provider)
+			} finally {
+				this.isRetrying = false
+			}
+		}
+		void this.switchTo(plan, attempt, resume)
 		return { kind: "switched", to: next.provider }
 	}
 
@@ -376,13 +379,19 @@ export class SdkFailoverCoordinator {
 
 	private planSwitch(provider: ApiProvider, mode: Mode, previous: ApiConfiguration): ProviderSwitchPlan {
 		const config = this.options.normalizeSwitch(previous, { ...previous, ...buildProviderSwitchPatch(provider, mode) })
-		return { provider, previous, config, modelId: this.options.resolveSwitchModel?.(provider, mode, config) || undefined }
+		return {
+			provider,
+			mode,
+			previous,
+			config,
+			modelId: this.options.resolveSwitchModel?.(provider, mode, config) || undefined,
+		}
 	}
 
 	private switchTo(
-		{ provider, previous, config, modelId }: ProviderSwitchPlan,
+		{ provider, mode, previous, config, modelId }: ProviderSwitchPlan,
 		attempt: FailoverAttempt,
-		resume?: () => boolean,
+		resume: () => boolean,
 	): Promise<boolean> {
 		const fromModelId = this.options.getSessionModelId?.()
 
@@ -404,34 +413,17 @@ export class SdkFailoverCoordinator {
 						from: attempt.failedProviderId ?? "The provider",
 						to: provider,
 						fromModelId,
-						toModelId: modelId,
+						toModelId: this.options.getSessionModelId?.() ?? modelId,
 						summary: attempt.summary,
 					} satisfies ProviderFailoverNotice),
 					partial: false,
 				},
 			])
 
-		// Persisting the provider is what triggers the session restart, via the
-		// controller's existing handleApiConfigurationChanged path.
-		this.options.applyApiConfiguration(config, previous)
-		if (!resume) {
-			announceSwitch()
-		}
-
-		// Detached on purpose — this is the difference between a working
-		// failover and a task stuck on "Thinking...".
-		//
-		// The caller is inside the session-event handler. `resumeTurn()` starts a
-		// whole new turn, which emits its own events into that same handler; if
-		// the second provider also fails, its error arrives while this call is
-		// still awaiting, and the two wait on each other. Observed on Gemini,
-		// 2026-08-09: nvidia handed off to gemini, gemini hit its own quota, and
-		// the turn hung with the spinner up until it was cancelled by hand.
-		//
-		// Returning now lets the event handler finish and the retry's events be
-		// processed normally. Nothing is lost: the decision to switch is already
-		// made and the banner is already out.
-		return this.resumeAfterSwitch(provider, resume, announceSwitch)
+		const pendingRebuild = this.options.applyApiConfiguration(config, previous)
+		// Automatic failover lets the old session's event handler finish while
+		// the queued rebuild waits for that session to become idle.
+		return this.resumeAfterSwitch(provider, mode, attempt, pendingRebuild, resume, announceSwitch)
 	}
 
 	/**
@@ -441,37 +433,33 @@ export class SdkFailoverCoordinator {
 	 */
 	private async resumeAfterSwitch(
 		provider: ApiProvider,
-		resume?: () => boolean,
-		announceSwitch?: () => void,
+		mode: Mode,
+		attempt: FailoverAttempt,
+		pendingRebuild: Promise<void> | void,
+		resume: () => boolean,
+		announceSwitch: () => void,
 	): Promise<boolean> {
 		try {
-			// The restart is scheduled, not immediate. Resuming before it settles
-			// would send the retry to the session being replaced — i.e. straight
-			// back to the provider that just rate limited us.
+			if (pendingRebuild) {
+				await pendingRebuild
+			}
 			await this.options.waitForPendingRebuilds()
-			if (resume) {
-				const didResume = resume()
-				if (didResume) {
-					announceSwitch?.()
-				}
-				return didResume
+			if (attempt.isCurrentTurn?.() === false) {
+				return false
 			}
-
-			// resumeTurn() reaches the send — and therefore `onSendStart` →
-			// beginTurn() — before the promise it returns settles, so clearing the
-			// flag in `finally` still happens after the guarded call. This holds
-			// because the resume carries no prompt and so skips the one `await`
-			// (mention resolution) that would otherwise yield first.
-			this.isRetrying = true
-			try {
-				await this.options.resumeTurn()
-			} finally {
-				this.isRetrying = false
+			const config = this.options.getApiConfiguration()
+			const active = mode === "plan" ? config.planModeApiProvider : config.actModeApiProvider
+			if (this.options.getMode() === mode && active === provider && this.options.getFailoverMode() !== "stop" && resume()) {
+				announceSwitch()
+				return true
 			}
-			return true
 		} catch (error) {
 			Logger.error(`[Failover] resume on ${provider} failed:`, error)
-			return false
 		}
+		if (attempt.onResumeFailed && attempt.isCurrentTurn?.() !== false) {
+			this.announce(`Could not resume the request on ${provider}. Select Retry to continue.`)
+			attempt.onResumeFailed()
+		}
+		return false
 	}
 }

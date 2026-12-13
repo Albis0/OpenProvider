@@ -23,13 +23,15 @@ function makeCoordinator(
 		cooldownStorage?: SdkFailoverCoordinatorOptions["cooldownStorage"]
 		resolveSwitchModel?: SdkFailoverCoordinatorOptions["resolveSwitchModel"]
 		getSessionModelId?: SdkFailoverCoordinatorOptions["getSessionModelId"]
+		pendingRebuild?: Promise<void>
 	} = {},
 ) {
 	let config: ApiConfiguration = { actModeApiProvider: "nvidia" } as ApiConfiguration
 	const applyApiConfiguration = vi.fn((next: ApiConfiguration) => {
 		config = next
+		return overrides.pendingRebuild
 	})
-	const resumeTurn = vi.fn(async () => {})
+	const resumeTurn = vi.fn(() => true)
 	const emitMessages = vi.fn()
 	const keyed = overrides.keyed ?? ["gemini", "cerebras", "groq", "openrouter", "nvidia"]
 	const askQuestion = vi.fn(async () => overrides.answer ?? "Switch to groq")
@@ -103,6 +105,49 @@ describe("SdkFailoverCoordinator", () => {
 			to: "groq",
 			summary: "429 Too Many Requests",
 		})
+	})
+
+	it.each([
+		["the backup is unavailable", (): boolean => false],
+		[
+			"resuming throws",
+			(): boolean => {
+				throw new Error("backup not ready")
+			},
+		],
+	] as const)("reports a failed handoff when %s", async (_description, resume) => {
+		const { coordinator, resumeTurn, emitMessages } = makeCoordinator()
+		const onResumeFailed = vi.fn()
+		resumeTurn.mockImplementationOnce(resume)
+
+		await coordinator.handleRateLimit({ ...attempt(), onResumeFailed })
+
+		expect(resumeTurn).toHaveBeenCalledWith("groq")
+		expect(emitMessages).toHaveBeenCalledOnce()
+		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text)).toMatchObject({
+			unavailable: true,
+			summary: "Could not resume the request on groq. Select Retry to continue.",
+		})
+		expect(onResumeFailed).toHaveBeenCalledOnce()
+	})
+
+	it("drops the handoff when the turn is cancelled during the rebuild", async () => {
+		let finishRebuild!: () => void
+		const pendingRebuild = new Promise<void>((resolve) => {
+			finishRebuild = resolve
+		})
+		const { coordinator, resumeTurn, emitMessages } = makeCoordinator({ pendingRebuild })
+		const onResumeFailed = vi.fn()
+		const isCurrentTurn = vi.fn(() => true)
+
+		await coordinator.handleRateLimit({ ...attempt(), isCurrentTurn, onResumeFailed })
+		isCurrentTurn.mockReturnValue(false)
+		finishRebuild()
+		await vi.waitFor(() => expect(isCurrentTurn).toHaveBeenCalledTimes(2))
+
+		expect(resumeTurn).not.toHaveBeenCalled()
+		expect(emitMessages).not.toHaveBeenCalled()
+		expect(onResumeFailed).not.toHaveBeenCalled()
 	})
 
 	it("records the retry time without switching in stop mode", async () => {
@@ -257,8 +302,9 @@ describe("SdkFailoverCoordinator", () => {
 			emitMessages: vi.fn(),
 			waitForPendingRebuilds: async () => {},
 			// Simulates the real send path calling back into beginTurn().
-			resumeTurn: async () => {
+			resumeTurn: () => {
 				coordinator.beginTurn()
+				return true
 			},
 			askQuestion: async () => "",
 		})
@@ -273,7 +319,7 @@ describe("SdkFailoverCoordinator", () => {
 		const { coordinator, askQuestion, resumeTurn, emitMessages } = makeCoordinator({
 			mode: "ask",
 			resolveSwitchModel: () => "llama-3.3-70b-versatile",
-			getSessionModelId: () => "source-model",
+			getSessionModelId: vi.fn().mockReturnValueOnce("source-model").mockReturnValue("runtime-backup-model"),
 		})
 
 		const outcome = await coordinator.handleRateLimit(attempt())
@@ -288,7 +334,7 @@ describe("SdkFailoverCoordinator", () => {
 		expect(resumeTurn).toHaveBeenCalledTimes(1)
 		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text)).toMatchObject({
 			fromModelId: "source-model",
-			toModelId: "llama-3.3-70b-versatile",
+			toModelId: "runtime-backup-model",
 		})
 	})
 
