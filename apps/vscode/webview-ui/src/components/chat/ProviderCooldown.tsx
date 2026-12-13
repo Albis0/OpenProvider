@@ -28,10 +28,17 @@ export function ProviderCooldown({ remainingMs, label = "Rate limited" }: { rema
 		return null
 	}
 	const seconds = Math.ceil(remainingMs / 1000)
-	const hours = Math.floor(seconds / 3600)
+	const days = Math.floor(seconds / 86_400)
+	const hours = Math.floor((seconds % 86_400) / 3600)
 	const minutes = Math.floor((seconds % 3600) / 60)
 	const remainingSeconds = seconds % 60
-	const duration = hours ? `${hours}h ${minutes}m` : minutes ? `${minutes}m ${remainingSeconds}s` : `${remainingSeconds}s`
+	const duration = days
+		? `${days}d ${hours}h`
+		: hours
+			? `${hours}h ${minutes}m`
+			: minutes
+				? `${minutes}m ${remainingSeconds}s`
+				: `${remainingSeconds}s`
 	return (
 		<div className="text-xs text-description tabular-nums">
 			{label} · cooldown ends in {duration}

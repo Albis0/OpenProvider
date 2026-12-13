@@ -1,68 +1,54 @@
-/**
- * "How long did the provider ask us to wait?"
- *
- * Ported from `apps/openprovider/src/routing/rate-limit.ts`. That app is a Node
- * CLI with its own bundler, so the code is copied rather than imported; the
- * decision to duplicate instead of extracting a shared package is recorded in
- * `.claude/docs/provider-failover/`.
- *
- * Only the delay parser came across. Classification (*is* this a rate limit?)
- * is not duplicated: `ClineError.getErrorType()` already answers it here, is
- * provider-agnostic, and having two disagreeing classifiers would be worse than
- * having one.
- *
- * The parser is deliberately strict — inventing a wait time would sit doing
- * nothing for a number nobody said.
- */
+const RETRY_PREFIX = /\bretry[- ]?after[ \t]*:[ \t]*|\b(?:retry|try again)\s+(?:in|after)\s+/i
+const DURATION_PART = /[ \t]*(\d+(?:\.\d+)?)[ \t]*(milliseconds?|minutes?|seconds?|hours?|days?|ms|[dhms])(?![a-z])/iy
+const HEADER_SECONDS = /^\d+(?:\.\d+)?[ \t]*(?:$|[\r\n,;]|\.(?!\d))/
 
-/**
- * Phrasings seen in the wild, most explicit first:
- *   "Please retry in 48.091315407s."      (Gemini)
- *   "Please try again in 2m30s."          (Groq)
- *   "try again in 7.66 seconds"
- *   "retry after 30 seconds"
- */
-const DELAY_PATTERNS = [
-	/(?:retry|try again)\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|seconds?|m|minutes?)\b/i,
-	/retry[-\s]?after[:\s]+(\d+(?:\.\d+)?)\s*(s|seconds?)?/i,
-]
-
-function unitToMs(amount: number, unit: string | undefined): number {
-	switch ((unit ?? "s").toLowerCase()) {
-		case "ms":
-		case "millisecond":
-		case "milliseconds":
-			return amount
+function unitToMilliseconds(unit: string): number {
+	if (unit === "ms" || unit.startsWith("milli")) {
+		return 1
+	}
+	switch (unit[0]) {
+		case "d":
+			return 86_400_000
+		case "h":
+			return 3_600_000
 		case "m":
-		case "minute":
-		case "minutes":
-			return amount * 60_000
+			return 60_000
 		default:
-			return amount * 1000
+			return 1000
 	}
 }
 
-/**
- * Milliseconds the provider asked us to wait, or undefined when it did not say.
- * Never guesses.
- */
+/** Reads an explicit delay from provider text when a structured retry header was unavailable. */
 export function parseRetryDelay(message: string): number | undefined {
-	// "2m30s" style first: the generic pattern would read only the minutes.
-	const compound = /(?:retry|try again)\s+(?:in|after)\s+(\d+)\s*m\s*(\d+(?:\.\d+)?)\s*s/i.exec(message)
-	if (compound) {
-		return Math.round(Number(compound[1]) * 60_000 + Number(compound[2]) * 1000)
+	const prefix = RETRY_PREFIX.exec(message)
+	if (!prefix) {
+		return undefined
 	}
+	const value = message.slice(prefix.index + prefix[0].length)
 
-	for (const pattern of DELAY_PATTERNS) {
-		const match = pattern.exec(message)
-		if (match?.[1]) {
-			return Math.round(unitToMs(Number(match[1]), match[2]))
+	// The sticky matcher consumes the adjacent units in strings such as "1h20m" and "4s 500ms".
+	const parts = new RegExp(DURATION_PART)
+	let milliseconds = 0
+	let previousScale = Number.POSITIVE_INFINITY
+	let part = parts.exec(value)
+	while (part) {
+		const scale = unitToMilliseconds(part[2].toLowerCase())
+		if (scale >= previousScale) {
+			return undefined
 		}
+		previousScale = scale
+		milliseconds += Number(part[1]) * scale
+		part = parts.exec(value)
 	}
-	return undefined
-}
 
-/** First line of the provider's message, for showing the user. */
-export function summarizeError(message: string): string {
-	return message.split("\n")[0]?.trim() || message
+	if (!Number.isFinite(previousScale)) {
+		const seconds = /^retry[- ]?after\b/i.test(prefix[0]) ? HEADER_SECONDS.exec(value) : null
+		if (!seconds) {
+			return undefined
+		}
+		milliseconds = Number.parseFloat(seconds[0]) * 1000
+	}
+
+	const rounded = Math.round(milliseconds)
+	return Number.isSafeInteger(rounded) ? rounded : undefined
 }

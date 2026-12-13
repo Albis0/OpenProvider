@@ -3,7 +3,6 @@ import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
 import { Empty } from "@shared/proto/cline/common"
 import { UpdateSettingsRequest } from "@shared/proto/cline/state"
 import { DEFAULT_FAILOVER_ORDER, type FailoverMode, normalizeFailoverOrder } from "@shared/provider-failover"
-import { VSCodeRadio, VSCodeRadioGroup } from "@vscode/webview-ui-toolkit/react"
 import { ChevronDown, ChevronUp, X } from "lucide-react"
 import React, { useEffect, useMemo, useState } from "react"
 import { ProviderCooldown, useCooldownClock } from "@/components/chat/ProviderCooldown"
@@ -28,25 +27,21 @@ const MODE_OPTIONS: Array<{ value: FailoverMode; label: string; description: str
 	},
 	{
 		value: "auto",
-		label: "Switch silently",
+		label: "Switch automatically",
 		description: "Move to the next provider in the list without interrupting the task.",
 	},
 	{
 		value: "stop",
 		label: "Never switch",
-		description: "Stay on the selected provider and surface the error as it is today.",
+		description: "Stay on the selected provider and show its error.",
 	},
 ]
 
-function persistMode(mode: FailoverMode): void {
-	StateServiceClient.updateSettings(UpdateSettingsRequest.create({ providerFailoverMode: mode })).catch((error) => {
-		console.error("Failed to update provider failover mode:", error)
-	})
-}
-
 const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ renderSectionHeader, onOpenApiConfiguration }) => {
-	const { providerFailoverMode, providerFailoverOrder, providerRetryAt } = useExtensionState()
+	const { apiConfiguration, mode: taskMode, providerFailoverMode, providerFailoverOrder, providerRetryAt } = useExtensionState()
 	const { providers } = useProviderListings()
+	const [pendingMode, setPendingMode] = useState<FailoverMode>()
+	const [failedMode, setFailedMode] = useState<FailoverMode>()
 	const [savingOrder, setSavingOrder] = useState(false)
 	const [saveFailed, setSaveFailed] = useState(false)
 	const [credentialsById, setCredentialsById] = useState<ReadonlyMap<string, boolean>>(new Map())
@@ -54,6 +49,8 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 	const [credentialsRetry, setCredentialsRetry] = useState(0)
 
 	const mode: FailoverMode = providerFailoverMode ?? "ask"
+	const selectedProvider = taskMode === "plan" ? apiConfiguration?.planModeApiProvider : apiConfiguration?.actModeApiProvider
+	const activeProvider = selectedProvider ? toLegacyApiProvider(selectedProvider) : undefined
 
 	const order = useMemo(() => normalizeFailoverOrder(providerFailoverOrder ?? DEFAULT_FAILOVER_ORDER), [providerFailoverOrder])
 	const retryTimes = Object.entries(providerRetryAt ?? {})
@@ -92,6 +89,15 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 		}
 	}, [orderKey, credentialsRetry])
 	const hasMissingCredentials = order.some((providerId) => credentialsById.get(providerId) === false)
+	const nextAvailable =
+		activeProvider && mode !== "stop"
+			? order.find(
+					(providerId) =>
+						providerId !== activeProvider &&
+						credentialsById.get(providerId) === true &&
+						!activeRetryTimes.has(providerId),
+				)
+			: undefined
 	const usesDefaultOrder =
 		order.length === DEFAULT_FAILOVER_ORDER.length &&
 		order.every((provider, index) => provider === DEFAULT_FAILOVER_ORDER[index])
@@ -113,6 +119,22 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 	}, [displayNameById, order])
 
 	const atFreeLimit = order.length >= FREE_PROVIDER_SLOTS
+
+	const saveMode = async (value: FailoverMode) => {
+		if (pendingMode || value === mode) {
+			return
+		}
+		setPendingMode(value)
+		setFailedMode(undefined)
+		try {
+			await StateServiceClient.updateSettings(UpdateSettingsRequest.create({ providerFailoverMode: value }))
+		} catch (error) {
+			console.error("Failed to update provider failover mode:", error)
+			setFailedMode(value)
+		} finally {
+			setPendingMode(undefined)
+		}
+	}
 
 	const commit = (next: readonly ApiProvider[]) => {
 		setSavingOrder(true)
@@ -157,26 +179,46 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 			{renderSectionHeader("provider-priority")}
 			<Section>
 				<div className="mb-5">
-					<label className="block font-medium mb-1" htmlFor="provider-failover-mode">
-						When a provider hits its rate limit
-					</label>
-					<VSCodeRadioGroup
-						id="provider-failover-mode"
-						onChange={(event) => {
-							const value = (event.target as HTMLInputElement | null)?.value
-							if (value !== mode && (value === "ask" || value === "auto" || value === "stop")) {
-								persistMode(value)
-							}
-						}}
-						orientation="vertical"
-						value={mode}>
+					<fieldset
+						aria-busy={pendingMode !== undefined}
+						className="m-0 flex flex-col gap-1 border-0 p-0"
+						disabled={pendingMode !== undefined}
+						id="provider-failover-mode">
+						<legend className="mb-1 p-0 font-medium">When a provider hits its rate limit</legend>
 						{MODE_OPTIONS.map((option) => (
-							<VSCodeRadio key={option.value} value={option.value}>
-								{option.label}
-								<p className="text-xs mt-0 mb-0 text-description">{option.description}</p>
-							</VSCodeRadio>
+							<div className="flex items-start gap-2" key={option.value}>
+								<input
+									aria-describedby={`provider-failover-${option.value}-description`}
+									checked={option.value === (pendingMode ?? mode)}
+									className="mt-1 accent-(--vscode-button-background)"
+									id={`provider-failover-${option.value}`}
+									name="provider-failover-mode"
+									onChange={() => void saveMode(option.value)}
+									type="radio"
+									value={option.value}
+								/>
+								<div>
+									<label htmlFor={`provider-failover-${option.value}`}>{option.label}</label>
+									<p
+										className="m-0 text-xs text-description"
+										id={`provider-failover-${option.value}-description`}>
+										{option.description}
+									</p>
+								</div>
+							</div>
 						))}
-					</VSCodeRadioGroup>
+					</fieldset>
+					{failedMode && failedMode !== mode && (
+						<div className="mt-2 text-xs" role="alert">
+							Could not save the switching mode.{" "}
+							<button
+								className="bg-transparent border-none cursor-pointer text-link p-0 hover:underline"
+								onClick={() => void saveMode(failedMode)}
+								type="button">
+								Try again
+							</button>
+						</div>
+					)}
 				</div>
 
 				<div className="mb-3">
@@ -195,6 +237,12 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 									<span className="text-xs w-4 text-description">{index + 1}</span>
 									<div className="min-w-0 flex-1">
 										<div className="truncate">{displayNameById.get(providerId) ?? providerId}</div>
+										{providerId === activeProvider && (
+											<div className="text-xs text-description">Current provider</div>
+										)}
+										{providerId === nextAvailable && (
+											<div className="text-xs text-description">Next available fallback</div>
+										)}
 										{credentialsById.has(providerId) && (
 											<div className="text-xs text-description">
 												{credentialsById.get(providerId)

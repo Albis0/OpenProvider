@@ -16,8 +16,16 @@ vi.mock("@/services/grpc-client", () => ({
 const updateSettings = vi.mocked(StateServiceClient.updateSettings)
 const getProviderFailoverStatus = vi.mocked(ModelsServiceClient.getProviderFailoverStatus)
 
-function setSavedOrder(providerFailoverOrder?: ApiProvider[], providerRetryAt?: Record<string, number>) {
-	vi.mocked(useExtensionState).mockReturnValue({ providerFailoverOrder, providerRetryAt } as ExtensionStateContextType)
+function setSavedOrder(
+	providerFailoverOrder?: ApiProvider[],
+	providerRetryAt?: Record<string, number>,
+	state: Partial<ExtensionStateContextType> = {},
+) {
+	vi.mocked(useExtensionState).mockReturnValue({
+		providerFailoverOrder,
+		providerRetryAt,
+		...state,
+	} as ExtensionStateContextType)
 }
 
 function openProviderPriority(onOpenApiConfiguration = vi.fn()) {
@@ -43,6 +51,51 @@ describe("Provider Priority fallback order", () => {
 		expect(screen.queryByRole("button", { name: "Restore default order" })).not.toBeInTheDocument()
 		expect(updateSettings).not.toHaveBeenCalled()
 		await waitFor(() => expect(getProviderFailoverStatus).toHaveBeenCalledOnce())
+	})
+
+	it("previews the next available backup for the current mode as a cooldown expires", async () => {
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+		const order: ApiProvider[] = ["nvidia", "gemini", "cerebras", "groq"]
+		const state = { mode: "plan", apiConfiguration: { planModeApiProvider: "nvidia", actModeApiProvider: "groq" } } as const
+		const retryTimes = { gemini: Date.now() + 1000 }
+		setSavedOrder(order, retryTimes, state)
+		getProviderFailoverStatus.mockResolvedValue({
+			providers: order.map((providerId) => ({ providerId, hasCredentials: providerId !== "cerebras" })),
+		})
+		const openApiConfiguration = vi.fn()
+		const view = openProviderPriority(openApiConfiguration)
+		await act(async () => {})
+		const [nvidia, gemini, cerebras, groq] = screen.getAllByRole("listitem")
+		expect(within(nvidia).getByText("Current provider")).toBeInTheDocument()
+		expect(within(cerebras).getByText("No credentials · skipped")).toBeInTheDocument()
+		expect(within(groq).getByText("Next available fallback")).toBeInTheDocument()
+
+		act(() => vi.advanceTimersByTime(1000))
+		expect(within(gemini).getByText("Next available fallback")).toBeInTheDocument()
+
+		setSavedOrder(order, retryTimes, { ...state, providerFailoverMode: "stop" })
+		view.rerender(<ProviderPrioritySection onOpenApiConfiguration={openApiConfiguration} renderSectionHeader={() => null} />)
+		expect(screen.queryByText("Next available fallback")).not.toBeInTheDocument()
+	})
+
+	it("restores the saved switching mode after an error and lets the user retry", async () => {
+		const resolveSave = vi.fn<() => void>()
+		updateSettings
+			.mockRejectedValueOnce(new Error("Save failed"))
+			.mockImplementationOnce(() => new Promise((resolve) => resolveSave.mockImplementation(() => resolve({}))))
+		openProviderPriority()
+		const automatic = screen.getByRole("radio", { name: "Switch automatically" })
+		fireEvent.click(automatic)
+		expect(await screen.findByRole("alert")).toHaveTextContent("Could not save the switching mode")
+		expect(screen.getByRole("radio", { name: "Ask first" })).toBeChecked()
+
+		fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+		expect(automatic).toBeDisabled()
+		expect(automatic).toBeChecked()
+		expect(updateSettings).toHaveBeenCalledTimes(2)
+		expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ providerFailoverMode: "auto" }))
+		await act(async () => resolveSave())
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument()
 	})
 
 	it("shows a single fallback per provider and saves canonical IDs on the next edit", async () => {

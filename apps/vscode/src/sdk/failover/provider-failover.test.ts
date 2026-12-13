@@ -7,7 +7,7 @@ import { ClineFileStorage } from "@shared/storage/ClineFileStorage"
 import { describe, expect, it } from "vitest"
 import { readGlobalStateFromStorage } from "@/core/storage/utils/state-helpers"
 import { buildProviderSwitchPatch, selectNextProvider } from "./provider-failover"
-import { parseRetryDelay, summarizeError } from "./rate-limit"
+import { parseRetryDelay } from "./rate-limit"
 
 const allKeyed = () => true
 
@@ -172,10 +172,15 @@ describe("parseRetryDelay", () => {
 	it("returns undefined rather than guessing", () => {
 		expect(parseRetryDelay("429 Too Many Requests")).toBeUndefined()
 	})
-})
-
-describe("summarizeError", () => {
-	it("keeps only the first line", () => {
-		expect(summarizeError("Rate limit reached\n  at Foo.bar\n  at Baz")).toBe("Rate limit reached")
+	it.each([
+		["Rate limit. Please retry in 1h20m.", 4_800_000],
+		["Try again after 1 day 2 hours", 93_600_000],
+		["Retry-after: 2s500ms", 2500],
+		["Retry after 30", 30_000],
+		["Retry in 30 requests", undefined],
+		["Retry-after: 30 widgets", undefined],
+		["Retry in 5m 6m", undefined],
+	])("interprets %j as %s milliseconds", (message, expected) => {
+		expect(parseRetryDelay(message)).toBe(expected)
 	})
 })
