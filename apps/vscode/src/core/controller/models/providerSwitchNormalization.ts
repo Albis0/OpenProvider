@@ -30,18 +30,21 @@ function resolveProviderSwitchModelId(
 	providerId: ProviderId,
 	mode: Mode,
 	currentModelId: string | undefined,
+	preferSavedSelection: boolean,
 ): string {
 	const sdkProviderId = toSdkProviderId(providerId)
 	const generatedModels = getGeneratedModelsForProvider(sdkProviderId)
 	const collection = MODEL_COLLECTIONS_BY_PROVIDER_ID[sdkProviderId]
 	const collectionModels = collection?.models ?? {}
-	if (currentModelId && (generatedModels[currentModelId] || collectionModels[currentModelId])) {
-		return currentModelId
+	const knownCurrent =
+		currentModelId && (generatedModels[currentModelId] || collectionModels[currentModelId]) ? currentModelId : undefined
+	if (!preferSavedSelection && knownCurrent) {
+		return knownCurrent
 	}
 
-	const selection = store.readSelection(providerId, mode)
-	if (selection?.modelId) {
-		return selection.modelId
+	const selected = store.readSelection(providerId, mode)?.modelId || knownCurrent
+	if (selected) {
+		return selected
 	}
 
 	const sdkDefaultModelId = collection?.provider.defaultModelId?.trim()
@@ -62,6 +65,7 @@ export function normalizeProviderSwitchModel<T extends ProviderSwitchConfig>(
 	store: ProviderConfigStore,
 	previous: ProviderSwitchConfig,
 	next: T,
+	{ preferSavedSelection = false }: { preferSavedSelection?: boolean } = {},
 ): T {
 	const normalized: ProviderSwitchConfig = { ...next }
 
@@ -95,7 +99,7 @@ export function normalizeProviderSwitchModel<T extends ProviderSwitchConfig>(
 		}
 
 		const currentModelId = (normalized[fields.modelId] ?? previous[fields.modelId]) as string | undefined
-		const resolvedModelId = resolveProviderSwitchModelId(store, providerId, mode, currentModelId)
+		const resolvedModelId = resolveProviderSwitchModelId(store, providerId, mode, currentModelId, preferSavedSelection)
 		if (resolvedModelId) {
 			normalized[fields.modelId] = resolvedModelId
 		}

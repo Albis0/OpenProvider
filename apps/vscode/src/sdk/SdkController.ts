@@ -47,7 +47,12 @@ import { Logger } from "@/shared/services/Logger"
 import { isClineManagedProvider } from "@/shared/utils/cline"
 import { arePathsEqual, getDesktopDir } from "@/utils/path"
 import { AuthService, LogoutReason } from "./auth-service"
-import { buildStartSessionInput, createHistoryItemFromSession, resolveApiKey } from "./cline-session-factory"
+import {
+	buildStartSessionInput,
+	createHistoryItemFromSession,
+	resolveApiKey,
+	resolveSessionModelId,
+} from "./cline-session-factory"
 import { classifyFailure } from "./failover/failure-classifier"
 import { SdkFailoverCoordinator } from "./failover/sdk-failover-coordinator"
 import { MessageTranslatorState, reshapeErrorForWebview } from "./message-translator"
@@ -527,7 +532,10 @@ export class Controller {
 			// The same key resolution the session factory uses at startup, so a
 			// provider is only chosen if it would actually be able to run.
 			hasCredentials: (providerId, config) => !!resolveApiKey(providerId, config),
-			normalizeSwitch: (previous, next) => normalizeProviderSwitchModel(this.providerConfigStore, previous, next),
+			normalizeSwitch: (previous, next) =>
+				normalizeProviderSwitchModel(this.providerConfigStore, previous, next, { preferSavedSelection: true }),
+			resolveSwitchModel: resolveSessionModelId,
+			getSessionModelId: () => this.getSessionModelId(),
 			emitMessages: (messages) =>
 				this.messages.appendAndEmit(messages, {
 					type: "status",

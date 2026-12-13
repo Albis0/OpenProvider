@@ -95,14 +95,19 @@ describe("SdkProviderChangeCoordinator", () => {
 		expect(options.rebuilds.request).toHaveBeenCalledWith("provider", expect.any(Function))
 	})
 
-	it("updates the task id when the replacement session id changes", async () => {
+	it("updates the task id and model from the replacement session", async () => {
 		const activeSession = makeActiveSession()
-		const task = { taskId: "old-session" }
+		const task = { taskId: "old-session", api: { getModel: () => ({ id: "old-model" }) } }
 		const { coordinator, options } = makeCoordinator({ activeSession, task })
+		options.sessions.replaceActiveSession.mockResolvedValueOnce({
+			startResult: { sessionId: "new-session", manifest: { model: "actual-runtime-model" } },
+			sdkHost: {},
+		})
 
 		await coordinator.restartActiveSessionForProviderChange()
 
 		expect(task.taskId).toBe("new-session")
+		expect(task.api.getModel().id).toBe("actual-runtime-model")
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
 	})
 

@@ -1,5 +1,6 @@
 import type { ApiConfiguration } from "@shared/api"
 import type { Mode } from "@shared/storage/types"
+import { createTaskApiModelShim } from "@/core/controller/models/taskApiModel"
 import type { StateManager } from "@/core/storage/StateManager"
 import { toLegacyApiProvider } from "@/shared/model-catalog/provider-helpers"
 import { Logger } from "@/shared/services/Logger"
@@ -96,11 +97,14 @@ export class SdkProviderChangeCoordinator {
 
 			const { startResult } = restartResult
 			const task = this.options.getTask()
-			if (task && task.taskId !== startResult.sessionId) {
-				Logger.warn(
-					`[SdkController] Provider restart returned a new session ID (${startResult.sessionId}); updating task proxy`,
-				)
-				task.taskId = startResult.sessionId
+			if (task?.taskId === oldSessionId) {
+				if (task.taskId !== startResult.sessionId) {
+					Logger.warn(
+						`[SdkController] Provider restart returned a new session ID (${startResult.sessionId}); updating task proxy`,
+					)
+					task.taskId = startResult.sessionId
+				}
+				task.api = createTaskApiModelShim(startResult.manifest?.model || config.modelId)
 			}
 
 			await this.options.postStateToWebview()

@@ -515,6 +515,37 @@ export function resolveModelId(providerId: string, mode: Mode, config: ApiConfig
 	return (config[genericField] as string | undefined)?.trim() || undefined
 }
 
+/** Resolve the configured or default model the runtime will use for this provider. */
+export function resolveSessionModelId(
+	providerId: string,
+	mode: Mode,
+	config: ApiConfiguration | undefined,
+	resolvedModelId?: string,
+): string | undefined {
+	const selectedProvider = mode === "plan" ? config?.planModeApiProvider : config?.actModeApiProvider
+	const runtimeConfig = selectedProvider && toLegacyApiProvider(selectedProvider) === providerId ? config : undefined
+	const configuredModel = resolvedModelId ?? (runtimeConfig ? resolveModelId(providerId, mode, runtimeConfig) : undefined)
+	if (configuredModel) {
+		return configuredModel
+	}
+	if (providerId === "nvidia" && runtimeConfig) {
+		const savedModel = createProviderConfigStore().readSelection(parseProviderId(providerId), mode)?.modelId
+		if (savedModel) {
+			return savedModel
+		}
+	}
+	if (providerHasLocalModelSource(providerId)) {
+		// Local endpoints use installed models or an explicit selection.
+		try {
+			return getProviderSettingsManager().getProviderSettings(providerSettingsProviderId(providerId))?.model?.trim() || ""
+		} catch {
+			Logger.warn(`[SessionFactory] Failed to read ${providerId} model from providers.json`)
+			return ""
+		}
+	}
+	return getDefaultModelIdForProvider(providerId)
+}
+
 /**
  * Resolve the base URL for a given provider from the ApiConfiguration.
  */
@@ -706,9 +737,6 @@ export async function buildSessionConfig(input: SessionConfigInput): Promise<Cor
 
 			// Resolve model ID
 			modelId = resolveModelId(providerId, mode, apiConfig)
-			if (!modelId && providerId === "nvidia") {
-				modelId = createProviderConfigStore().readSelection(parseProviderId(providerId), mode)?.modelId
-			}
 
 			// Resolve base URL
 			baseUrl = resolveBaseUrl(providerId, apiConfig)
@@ -770,21 +798,8 @@ export async function buildSessionConfig(input: SessionConfigInput): Promise<Cor
 	// Final defaults. Keep this aligned with the provider catalog so the UI and
 	// session factory share one source of truth for default models.
 	providerId = providerId ?? DEFAULT_PROVIDER_ID
-	if (!modelId && providerHasLocalModelSource(providerId)) {
-		// Local-model-source providers: the committed selection lives in
-		// providers.json when the legacy state slot is empty (e.g. configs
-		// created through the SDK settings store). Never fall through to a
-		// catalog default — an empty model id surfaces an explicit "select a
-		// model" state instead of silently running a model the user never chose.
-		try {
-			modelId = getProviderSettingsManager().getProviderSettings(providerSettingsProviderId(providerId))?.model?.trim()
-		} catch {
-			Logger.warn(`[SessionFactory] Failed to read ${providerId} model from providers.json`)
-		}
-		modelId = modelId || ""
-	} else {
-		modelId = modelId ?? getDefaultModelIdForProvider(providerId) ?? getDefaultModelIdForProvider(DEFAULT_PROVIDER_ID) ?? ""
-	}
+	modelId =
+		resolveSessionModelId(providerId, mode, apiConfig, modelId) ?? getDefaultModelIdForProvider(DEFAULT_PROVIDER_ID) ?? ""
 	if (!apiKey && apiConfig) {
 		apiKey = resolveApiKey(providerId, apiConfig)
 	}

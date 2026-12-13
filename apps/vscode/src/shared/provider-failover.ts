@@ -13,6 +13,8 @@ export function normalizeFailoverOrder(order: readonly string[]): ApiProvider[] 
 export interface ProviderFailoverNotice {
 	from: string
 	to: string
+	fromModelId?: string
+	toModelId?: string
 	summary: string
 	unavailable?: true
 }

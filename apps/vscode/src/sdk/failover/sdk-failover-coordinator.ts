@@ -31,6 +31,8 @@ export interface SdkFailoverCoordinatorOptions {
 	hasCredentials: (providerId: string, config: ApiConfiguration) => boolean
 	/** Normalizes the model id for the newly selected provider. */
 	normalizeSwitch: (previous: ApiConfiguration, next: ApiConfiguration) => ApiConfiguration
+	resolveSwitchModel?: (providerId: ApiProvider, mode: Mode, config: ApiConfiguration) => string | undefined
+	getSessionModelId?: () => string | undefined
 	emitMessages: (messages: ClineMessage[]) => void
 	/** Waits for the provider-change session restart to settle. */
 	waitForPendingRebuilds: () => Promise<void>
@@ -76,6 +78,13 @@ export type FailoverOutcome =
 
 const STAY_ANSWER = "Stay and show the error"
 const MAX_DATE_MS = 8_640_000_000_000_000
+
+interface ProviderSwitchPlan {
+	provider: ApiProvider
+	previous: ApiConfiguration
+	config: ApiConfiguration
+	modelId?: string
+}
 
 export class SdkFailoverCoordinator {
 	/**
@@ -203,7 +212,8 @@ export class SdkFailoverCoordinator {
 		}
 		this.beginTurn()
 		const attempt = { failedProviderId: recovery.active, summary: "Retrying the interrupted request." }
-		return this.switchTo(provider, attempt, () => {
+		const plan = this.planSwitch(provider, recovery.mode, this.options.getApiConfiguration())
+		return this.switchTo(plan, attempt, () => {
 			const config = this.options.getApiConfiguration()
 			const active = recovery.mode === "plan" ? config.planModeApiProvider : config.actModeApiProvider
 			return (
@@ -295,8 +305,9 @@ export class SdkFailoverCoordinator {
 			return { kind: "exhausted" }
 		}
 
+		let plan = this.planSwitch(next.provider, taskMode, config)
 		if (mode === "ask") {
-			if (!(await this.confirmSwitch(next.provider, attempt))) {
+			if (!(await this.confirmSwitch(plan, attempt))) {
 				return { kind: "declined" }
 			}
 			// The task mode, settings, or credentials can change while the prompt is open.
@@ -313,9 +324,15 @@ export class SdkFailoverCoordinator {
 			) {
 				return { kind: "declined" }
 			}
+			const updatedPlan = this.planSwitch(next.provider, taskMode, current)
+			if (updatedPlan.modelId !== plan.modelId) {
+				this.announce(`The fallback model for ${next.provider} changed during confirmation. Retry to review it.`)
+				return { kind: "declined" }
+			}
+			plan = updatedPlan
 		}
 
-		void this.switchTo(next.provider, attempt)
+		void this.switchTo(plan, attempt)
 		return { kind: "switched", to: next.provider }
 	}
 
@@ -324,12 +341,13 @@ export class SdkFailoverCoordinator {
 	 * because "nvidia hit its rate limit" is not enough to decide on — the
 	 * stated retry delay usually is.
 	 */
-	private async confirmSwitch(provider: ApiProvider, attempt: FailoverAttempt): Promise<boolean> {
+	private async confirmSwitch({ provider, modelId }: ProviderSwitchPlan, attempt: FailoverAttempt): Promise<boolean> {
 		const switchAnswer = `Switch to ${provider}`
 		const from = attempt.failedProviderId ?? "The provider"
+		const model = modelId ? `\n\nModel on ${provider}: ${modelId}` : ""
 
 		const answer = await this.options.askQuestion(
-			`${from} ${describeFailureKind(attempt.kind ?? "rate-limit")}.\n\n${attempt.summary}\n\nChoose “${switchAnswer}” to continue.`,
+			`${from} ${describeFailureKind(attempt.kind ?? "rate-limit")}.\n\n${attempt.summary}${model}\n\nChoose “${switchAnswer}” to continue.`,
 			[switchAnswer, STAY_ANSWER],
 		)
 
@@ -356,12 +374,17 @@ export class SdkFailoverCoordinator {
 		])
 	}
 
-	private switchTo(provider: ApiProvider, attempt: FailoverAttempt, resume?: () => boolean): Promise<boolean> {
-		const previous = this.options.getApiConfiguration()
-		const patch = buildProviderSwitchPatch(provider, this.options.getMode())
-		// normalizeSwitch resolves a valid model id for the new provider; without
-		// it the session would restart pointing at the old provider's model.
-		const next = this.options.normalizeSwitch(previous, { ...previous, ...patch })
+	private planSwitch(provider: ApiProvider, mode: Mode, previous: ApiConfiguration): ProviderSwitchPlan {
+		const config = this.options.normalizeSwitch(previous, { ...previous, ...buildProviderSwitchPatch(provider, mode) })
+		return { provider, previous, config, modelId: this.options.resolveSwitchModel?.(provider, mode, config) || undefined }
+	}
+
+	private switchTo(
+		{ provider, previous, config, modelId }: ProviderSwitchPlan,
+		attempt: FailoverAttempt,
+		resume?: () => boolean,
+	): Promise<boolean> {
+		const fromModelId = this.options.getSessionModelId?.()
 
 		Logger.log(
 			`[Failover] ${attempt.failedProviderId ?? "unknown"} ${describeFailureKind(attempt.kind ?? "rate-limit")}; switching to ${provider}`,
@@ -380,6 +403,8 @@ export class SdkFailoverCoordinator {
 					text: JSON.stringify({
 						from: attempt.failedProviderId ?? "The provider",
 						to: provider,
+						fromModelId,
+						toModelId: modelId,
 						summary: attempt.summary,
 					} satisfies ProviderFailoverNotice),
 					partial: false,
@@ -388,7 +413,7 @@ export class SdkFailoverCoordinator {
 
 		// Persisting the provider is what triggers the session restart, via the
 		// controller's existing handleApiConfigurationChanged path.
-		this.options.applyApiConfiguration(next, previous)
+		this.options.applyApiConfiguration(config, previous)
 		if (!resume) {
 			announceSwitch()
 		}

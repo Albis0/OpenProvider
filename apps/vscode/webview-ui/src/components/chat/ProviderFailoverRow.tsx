@@ -8,6 +8,8 @@ function parseNotice(text: string): ProviderFailoverNotice {
 		return {
 			from: typeof parsed.from === "string" ? parsed.from : "",
 			to: typeof parsed.to === "string" ? parsed.to : "",
+			fromModelId: typeof parsed.fromModelId === "string" ? parsed.fromModelId : undefined,
+			toModelId: typeof parsed.toModelId === "string" ? parsed.toModelId : undefined,
 			summary: typeof parsed.summary === "string" ? parsed.summary : text,
 			unavailable: parsed.unavailable === true ? true : undefined,
 		}
@@ -18,7 +20,7 @@ function parseNotice(text: string): ProviderFailoverNotice {
 
 export function ProviderFailoverRow({ text }: { text: string }) {
 	const { navigateToSettings } = useExtensionState()
-	const { from, to, summary, unavailable } = parseNotice(text)
+	const { from, to, fromModelId, toModelId, summary, unavailable } = parseNotice(text)
 
 	return (
 		<div className="my-2 rounded-sm border-l-2 border-warning bg-quote px-3 py-2.5">
@@ -37,7 +39,17 @@ export function ProviderFailoverRow({ text }: { text: string }) {
 					<span className="rounded-sm bg-badge-background px-1.5 py-0.5 font-mono font-semibold text-badge-foreground">
 						{to}
 					</span>
-					<span className="text-descriptionForeground">now answering</span>
+				</div>
+			)}
+			{to && toModelId && (
+				<div className="mt-1 break-words pl-5 text-xs text-descriptionForeground">
+					Model{" "}
+					{fromModelId && fromModelId !== toModelId && (
+						<>
+							<code>{fromModelId}</code> →{" "}
+						</>
+					)}
+					<code>{toModelId}</code>
 				</div>
 			)}
 			{summary && <div className="mt-1.5 break-words pl-5 text-sm text-descriptionForeground">{summary}</div>}

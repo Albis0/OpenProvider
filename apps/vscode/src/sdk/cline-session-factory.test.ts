@@ -18,6 +18,7 @@ import {
 	normalizeProviderReasoningSettings,
 	normalizeSdkBaseUrl,
 	resolveApiKey,
+	resolveSessionModelId,
 	updateHistoryItem,
 } from "./cline-session-factory"
 import { parseProviderId } from "./model-catalog/provider-id"
@@ -137,6 +138,24 @@ function makeBaseConfig(overrides: Partial<CoreSessionConfig> = {}): CoreSession
 // ---------------------------------------------------------------------------
 // provider/model defaults
 // ---------------------------------------------------------------------------
+
+describe("resolveSessionModelId", () => {
+	it("uses the destination provider's model for the requested mode", () => {
+		const config: ApiConfiguration = {
+			planModeApiProvider: "groq",
+			planModeGroqModelId: "plan-model",
+			actModeApiProvider: "groq",
+			actModeGroqModelId: "act-model",
+		}
+		expect(resolveSessionModelId("groq", "plan", config)).toBe("plan-model")
+		expect(resolveSessionModelId("groq", "act", config)).toBe("act-model")
+	})
+
+	it("does not use another provider's shared slot to label a fallback", () => {
+		const config: ApiConfiguration = { planModeApiProvider: "gemini", planModeApiModelId: "gemini-source-model" }
+		expect(resolveSessionModelId("deepseek", "plan", config)).toBe(getDefaultModelIdForProvider("deepseek"))
+	})
+})
 
 describe("getDefaultModelIdForProvider", () => {
 	it("uses the SDK provider catalog for the Cline default model", () => {

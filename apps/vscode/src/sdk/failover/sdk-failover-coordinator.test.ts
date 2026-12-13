@@ -21,6 +21,8 @@ function makeCoordinator(
 		answer?: string
 		now?: () => number
 		cooldownStorage?: SdkFailoverCoordinatorOptions["cooldownStorage"]
+		resolveSwitchModel?: SdkFailoverCoordinatorOptions["resolveSwitchModel"]
+		getSessionModelId?: SdkFailoverCoordinatorOptions["getSessionModelId"]
 	} = {},
 ) {
 	let config: ApiConfiguration = { actModeApiProvider: "nvidia" } as ApiConfiguration
@@ -41,6 +43,8 @@ function makeCoordinator(
 		applyApiConfiguration,
 		hasCredentials: (providerId) => keyed.includes(providerId),
 		normalizeSwitch: (_previous, next) => next,
+		resolveSwitchModel: overrides.resolveSwitchModel,
+		getSessionModelId: overrides.getSessionModelId,
 		emitMessages,
 		waitForPendingRebuilds: async () => {},
 		resumeTurn,
@@ -266,7 +270,11 @@ describe("SdkFailoverCoordinator", () => {
 	})
 
 	it("asks before switching in ask mode", async () => {
-		const { coordinator, askQuestion, resumeTurn } = makeCoordinator({ mode: "ask" })
+		const { coordinator, askQuestion, resumeTurn, emitMessages } = makeCoordinator({
+			mode: "ask",
+			resolveSwitchModel: () => "llama-3.3-70b-versatile",
+			getSessionModelId: () => "source-model",
+		})
 
 		const outcome = await coordinator.handleRateLimit(attempt())
 
@@ -274,9 +282,30 @@ describe("SdkFailoverCoordinator", () => {
 		const [question, options] = askQuestion.mock.calls[0] as unknown as [string, string[]]
 		expect(question).toContain("nvidia")
 		expect(question).toContain("groq")
+		expect(question).toContain("Model on groq: llama-3.3-70b-versatile")
 		expect(options).toHaveLength(2)
 		expect(outcome).toEqual({ kind: "switched", to: "groq" })
 		expect(resumeTurn).toHaveBeenCalledTimes(1)
+		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text)).toMatchObject({
+			fromModelId: "source-model",
+			toModelId: "llama-3.3-70b-versatile",
+		})
+	})
+
+	it("does not switch when the approved model changed while the question was open", async () => {
+		let model = "model-at-prompt"
+		const { coordinator, askQuestion, applyApiConfiguration, resumeTurn } = makeCoordinator({
+			mode: "ask",
+			resolveSwitchModel: () => model,
+		})
+		askQuestion.mockImplementationOnce(async () => {
+			model = "model-after-prompt"
+			return "Switch to groq"
+		})
+
+		expect(await coordinator.handleRateLimit(attempt())).toEqual({ kind: "declined" })
+		expect(applyApiConfiguration).not.toHaveBeenCalled()
+		expect(resumeTurn).not.toHaveBeenCalled()
 	})
 
 	it("stays put when the user declines", async () => {

@@ -77,6 +77,32 @@ describe("normalizeProviderSwitchModel", () => {
 		expect(store.readSelection).not.toHaveBeenCalled()
 	})
 
+	it("prefers the destination's saved Plan model for failover even when the shared model is valid", () => {
+		const providerId = parseProviderId("deepseek")
+		const store = makeStore({ providerId })
+		vi.mocked(store.readSelection).mockReturnValue({
+			providerId,
+			modelId: "deepseek-v4-pro",
+			modelInfo: { supportsPromptCache: true },
+		})
+		const previous = {
+			planModeApiProvider: "openrouter",
+			planModeApiModelId: "deepseek-v4-flash",
+			actModeApiProvider: "deepseek",
+			actModeApiModelId: "deepseek-v4-flash",
+		} as const
+		const next = normalizeProviderSwitchModel(
+			store,
+			previous,
+			{ ...previous, planModeApiProvider: "deepseek" },
+			{ preferSavedSelection: true },
+		)
+
+		expect(next.planModeApiModelId).toBe("deepseek-v4-pro")
+		expect(next.actModeApiModelId).toBe("deepseek-v4-flash")
+		expect(store.readSelection).toHaveBeenCalledExactlyOnceWith(providerId, "plan")
+	})
+
 	it("does not change model id when switching to a provider the SDK does not know", () => {
 		// A custom/unregistered provider has no SDK catalog to resolve against, so
 		// the generic model-id slot is left untouched.

@@ -12,6 +12,25 @@ describe("ProviderFailoverRow", () => {
 		vi.clearAllMocks()
 	})
 
+	it("shows the old and new model alongside a provider switch", () => {
+		render(
+			<ProviderFailoverRow
+				text={JSON.stringify({
+					from: "nvidia",
+					to: "groq",
+					fromModelId: "source-model",
+					toModelId: "destination-model",
+					summary: "429",
+				})}
+			/>,
+		)
+
+		expect(screen.getByText("nvidia")).toBeInTheDocument()
+		expect(screen.getByText("groq")).toBeInTheDocument()
+		expect(screen.getByText("source-model")).toBeInTheDocument()
+		expect(screen.getByText("destination-model")).toBeInTheDocument()
+	})
+
 	it("shows the failed fallback reason and opens Provider Priority", () => {
 		render(<ProviderFailoverRow text={JSON.stringify({ unavailable: true, summary: "Backups were on cooldown." })} />)
 
