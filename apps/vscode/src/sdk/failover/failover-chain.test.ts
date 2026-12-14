@@ -126,7 +126,9 @@ describe("failover chain, from a real provider error", () => {
 	it("tells the user, with both provider ids as data", async () => {
 		await harness.fail(new Error(NVIDIA_RATE_LIMIT), "nvidia")
 
-		expect(bannerPayloads(harness.messages)).toEqual([{ from: "nvidia", to: "groq", summary: NVIDIA_RATE_LIMIT }])
+		expect(bannerPayloads(harness.messages)).toEqual([
+			{ from: "nvidia", to: "groq", fromRetryAt: 1_120_000, summary: NVIDIA_RATE_LIMIT },
+		])
 	})
 
 	it("walks down the chain as each provider gives out", async () => {
@@ -246,6 +248,11 @@ describe("failover chain, from a real provider error", () => {
 			expect(resume).toHaveBeenCalledOnce()
 			expect(pair.resumed()).toBe(1)
 			expect(pair.coordinator.getRecoveryProviders("task-1")).toEqual([])
+			expect(bannerPayloads(pair.messages).at(-1)).toMatchObject({
+				from: "groq",
+				to: "nvidia",
+				fromRetryAt: 1_120_000,
+			})
 		})
 
 		it("rechecks credentials and the failed turn before resuming", async () => {
@@ -329,7 +336,9 @@ describe("failover chain, from a real provider error", () => {
 			scheduler.sessionBecameIdle()
 			await vi.waitFor(() => expect(slow.resumed()).toBe(1))
 			expect(rebuild).toHaveBeenCalledOnce()
-			expect(bannerPayloads(slow.messages)).toEqual([{ from: "nvidia", to: "groq", summary: NVIDIA_RATE_LIMIT }])
+			expect(bannerPayloads(slow.messages)).toEqual([
+				{ from: "nvidia", to: "groq", fromRetryAt: 1_120_000, summary: NVIDIA_RATE_LIMIT },
+			])
 		})
 	})
 

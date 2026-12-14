@@ -109,10 +109,24 @@ describe("ActionButtons", () => {
 			})
 			rerender(<ActionButtons {...props} />)
 			expect(screen.getByText("Earliest fallback · gemini · cooldown ends in 5s")).toBeInTheDocument()
-			act(() => vi.advanceTimersByTime(5000))
+
+			mockCooldownState.mockReturnValue({
+				providerRecovery: { ...providerRecovery, providers: [...providerRecovery.providers] },
+				providerRetryAt: { gemini: start + 5000, groq: start + 3000 },
+			})
+			rerender(<ActionButtons {...props} />)
+			act(() => vi.advanceTimersByTime(3000))
+			retryWithProvider.mockRejectedValueOnce(new Error("groq became unavailable"))
+			await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry with groq" })))
+			expect(screen.getByRole("alert")).toHaveTextContent("Could not retry with this provider")
+			expect(retryWithProvider).toHaveBeenNthCalledWith(1, expect.objectContaining({ providerId: "groq" }))
+
+			act(() => vi.advanceTimersByTime(2000))
+			expect(screen.queryByRole("alert")).not.toBeInTheDocument()
 			retryWithProvider.mockResolvedValue({})
 			await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry with gemini" })))
-			expect(retryWithProvider).toHaveBeenCalledExactlyOnceWith(
+			expect(retryWithProvider).toHaveBeenNthCalledWith(
+				2,
 				expect.objectContaining({ taskId: "task-1", turnSeq: 7, providerId: "gemini" }),
 			)
 			expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled()

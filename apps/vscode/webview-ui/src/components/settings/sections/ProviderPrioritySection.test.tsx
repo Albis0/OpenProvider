@@ -78,6 +78,32 @@ describe("Provider Priority fallback order", () => {
 		expect(screen.queryByText("Next available fallback")).not.toBeInTheDocument()
 	})
 
+	it("marks the first eligible fallback to come off cooldown when all backups are waiting", async () => {
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+		const order: ApiProvider[] = ["nvidia", "gemini", "cerebras", "groq"]
+		const now = Date.now()
+		setSavedOrder(
+			order,
+			{ nvidia: now + 1000, gemini: now + 10_000, cerebras: now + 1000, groq: now + 3000 },
+			{
+				mode: "act",
+				apiConfiguration: { actModeApiProvider: "nvidia" },
+			},
+		)
+		getProviderFailoverStatus.mockResolvedValue({
+			providers: order.map((providerId) => ({ providerId, hasCredentials: providerId !== "cerebras" })),
+		})
+		openProviderPriority()
+		await act(async () => {})
+		const groq = screen.getAllByRole("listitem")[3]
+		expect(within(groq).getByText("Earliest fallback · cooldown ends in 3s")).toBeInTheDocument()
+		expect(screen.queryByText("Next available fallback")).not.toBeInTheDocument()
+
+		act(() => vi.advanceTimersByTime(3000))
+		expect(within(groq).getByText("Next available fallback")).toBeInTheDocument()
+		expect(screen.queryByText(/Earliest fallback/)).not.toBeInTheDocument()
+	})
+
 	it("restores the saved switching mode after an error and lets the user retry", async () => {
 		const resolveSave = vi.fn<() => void>()
 		updateSettings

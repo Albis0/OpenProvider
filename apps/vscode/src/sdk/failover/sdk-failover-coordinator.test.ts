@@ -88,10 +88,11 @@ describe("SdkFailoverCoordinator", () => {
 		expect(resumeTurn).toHaveBeenCalledTimes(1)
 	})
 
-	it("tells the user which provider it moved to", async () => {
-		const { coordinator, emitMessages } = makeCoordinator()
+	it("includes the rate-limited provider's retry time in its switch notice", async () => {
+		const now = 1_000_000
+		const { coordinator, emitMessages } = makeCoordinator({ now: () => now })
 
-		await coordinator.handleRateLimit(attempt())
+		await coordinator.handleRateLimit({ ...attempt(), retryAfterMs: 30_000 })
 
 		const [messages] = emitMessages.mock.calls[0]
 		// Its own say type, so the chat row can render it as a banner rather
@@ -103,6 +104,7 @@ describe("SdkFailoverCoordinator", () => {
 		expect(JSON.parse(messages[0].text)).toEqual({
 			from: "nvidia",
 			to: "groq",
+			fromRetryAt: now + 30_000,
 			summary: "429 Too Many Requests",
 		})
 	})
@@ -249,11 +251,12 @@ describe("SdkFailoverCoordinator", () => {
 	})
 
 	it("leaves the cooldown empty for temporary overload", async () => {
-		const { coordinator, onCooldownChanged } = makeCoordinator({ mode: "stop" })
+		const { coordinator, emitMessages, onCooldownChanged } = makeCoordinator()
 		await coordinator.handleRateLimit({ ...attempt(), kind: "overloaded", retryAfterMs: 150_000 })
 
 		expect(coordinator.getProviderRetryTimes()).toEqual({})
 		expect(onCooldownChanged).not.toHaveBeenCalled()
+		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text)).not.toHaveProperty("fromRetryAt")
 	})
 
 	it("restores active cooldowns from a reopened workspace and skips them while routing", async () => {

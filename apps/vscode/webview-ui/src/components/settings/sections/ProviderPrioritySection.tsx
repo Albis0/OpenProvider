@@ -2,7 +2,7 @@ import type { ApiProvider } from "@shared/api"
 import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
 import { Empty } from "@shared/proto/cline/common"
 import { UpdateSettingsRequest } from "@shared/proto/cline/state"
-import { DEFAULT_FAILOVER_ORDER, type FailoverMode, normalizeFailoverOrder } from "@shared/provider-failover"
+import { DEFAULT_FAILOVER_ORDER, type FailoverMode, getNextFallback, normalizeFailoverOrder } from "@shared/provider-failover"
 import { ChevronDown, ChevronUp, X } from "lucide-react"
 import React, { useEffect, useMemo, useState } from "react"
 import { ProviderCooldown, useCooldownClock } from "@/components/chat/ProviderCooldown"
@@ -89,13 +89,12 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 		}
 	}, [orderKey, credentialsRetry])
 	const hasMissingCredentials = order.some((providerId) => credentialsById.get(providerId) === false)
-	const nextAvailable =
+	const nextFallback =
 		activeProvider && mode !== "stop"
-			? order.find(
-					(providerId) =>
-						providerId !== activeProvider &&
-						credentialsById.get(providerId) === true &&
-						!activeRetryTimes.has(providerId),
+			? getNextFallback(
+					order.filter((providerId) => providerId !== activeProvider && credentialsById.get(providerId) === true),
+					(providerId) => activeRetryTimes.get(providerId),
+					now,
 				)
 			: undefined
 	const usesDefaultOrder =
@@ -240,7 +239,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 										{providerId === activeProvider && (
 											<div className="text-xs text-description">Current provider</div>
 										)}
-										{providerId === nextAvailable && (
+										{providerId === nextFallback?.provider && nextFallback.retryAt === undefined && (
 											<div className="text-xs text-description">Next available fallback</div>
 										)}
 										{credentialsById.has(providerId) && (
@@ -250,7 +249,14 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 													: "No credentials · skipped"}
 											</div>
 										)}
-										{retryAt !== undefined && <ProviderCooldown now={now} retryAt={retryAt} showRetryTime />}
+										{retryAt !== undefined && (
+											<ProviderCooldown
+												label={providerId === nextFallback?.provider ? "Earliest fallback" : undefined}
+												now={now}
+												retryAt={retryAt}
+												showRetryTime
+											/>
+										)}
 									</div>
 									<button
 										aria-label={`Move ${providerId} up`}

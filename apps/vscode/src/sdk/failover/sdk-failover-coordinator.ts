@@ -216,7 +216,7 @@ export class SdkFailoverCoordinator {
 		this.beginTurn()
 		const attempt = { failedProviderId: recovery.active, summary: "Retrying the interrupted request." }
 		const plan = this.planSwitch(provider, recovery.mode, this.options.getApiConfiguration())
-		return this.switchTo(plan, attempt, resume)
+		return this.switchTo(plan, attempt, resume, true)
 	}
 
 	private isEligibleBackup(provider: ApiProvider, config: ApiConfiguration): boolean {
@@ -269,7 +269,8 @@ export class SdkFailoverCoordinator {
 		this.recovery = undefined
 		const failedProvider = attempt.failedProviderId ? toLegacyApiProvider(attempt.failedProviderId) : undefined
 		// Record throttling even when the user plans to retry manually.
-		if (failedProvider && (attempt.kind ?? "rate-limit") === "rate-limit") {
+		const isRateLimit = (attempt.kind ?? "rate-limit") === "rate-limit"
+		if (failedProvider && isRateLimit) {
 			this.recordCooldown(failedProvider, attempt.retryAfterMs)
 		}
 		const mode = this.options.getFailoverMode()
@@ -359,7 +360,7 @@ export class SdkFailoverCoordinator {
 				this.isRetrying = false
 			}
 		}
-		void this.switchTo(plan, attempt, resume)
+		void this.switchTo(plan, attempt, resume, isRateLimit)
 		return { kind: "switched", to: next.provider }
 	}
 
@@ -416,8 +417,13 @@ export class SdkFailoverCoordinator {
 		{ provider, mode, previous, config, modelId }: ProviderSwitchPlan,
 		attempt: FailoverAttempt,
 		resume: () => boolean,
+		showSourceCooldown: boolean,
 	): Promise<boolean> {
 		const fromModelId = this.options.getSessionModelId?.()
+		const fromRetryAt =
+			showSourceCooldown && attempt.failedProviderId
+				? this.readCooldowns().get(toLegacyApiProvider(attempt.failedProviderId))
+				: undefined
 
 		Logger.log(
 			`[Failover] ${attempt.failedProviderId ?? "unknown"} ${describeFailureKind(attempt.kind ?? "rate-limit")}; switching to ${provider}`,
@@ -438,6 +444,7 @@ export class SdkFailoverCoordinator {
 						to: provider,
 						fromModelId,
 						toModelId: this.options.getSessionModelId?.() ?? modelId,
+						fromRetryAt,
 						summary: attempt.summary,
 					} satisfies ProviderFailoverNotice),
 					partial: false,

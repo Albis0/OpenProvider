@@ -1,15 +1,20 @@
+import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
 import type { ProviderFailoverNotice } from "@shared/provider-failover"
 import { TriangleAlertIcon } from "lucide-react"
 import { useExtensionState } from "@/context/ExtensionStateContext"
+import { ProviderCooldown, useCooldownClock } from "./ProviderCooldown"
 
 function parseNotice(text: string): ProviderFailoverNotice {
 	try {
 		const parsed: Partial<ProviderFailoverNotice> = JSON.parse(text)
+		const fromRetryAt = parsed.fromRetryAt
 		return {
 			from: typeof parsed.from === "string" ? parsed.from : "",
 			to: typeof parsed.to === "string" ? parsed.to : "",
 			fromModelId: typeof parsed.fromModelId === "string" ? parsed.fromModelId : undefined,
 			toModelId: typeof parsed.toModelId === "string" ? parsed.toModelId : undefined,
+			fromRetryAt:
+				typeof fromRetryAt === "number" && Number.isFinite(new Date(fromRetryAt).getTime()) ? fromRetryAt : undefined,
 			summary: typeof parsed.summary === "string" ? parsed.summary : text,
 			unavailable: parsed.unavailable === true ? true : undefined,
 		}
@@ -19,8 +24,11 @@ function parseNotice(text: string): ProviderFailoverNotice {
 }
 
 export function ProviderFailoverRow({ text }: { text: string }) {
-	const { navigateToSettings } = useExtensionState()
-	const { from, to, fromModelId, toModelId, summary, unavailable } = parseNotice(text)
+	const { navigateToSettings, providerRetryAt } = useExtensionState()
+	const { from, to, fromModelId, toModelId, fromRetryAt, summary, unavailable } = parseNotice(text)
+	const liveRetryAt = providerRetryAt ? providerRetryAt[toLegacyApiProvider(from)] : fromRetryAt
+	const retryAt = from && to && fromRetryAt !== undefined ? liveRetryAt : undefined
+	const now = useCooldownClock(retryAt)
 
 	return (
 		<div className="my-2 rounded-sm border-l-2 border-warning bg-quote px-3 py-2.5">
@@ -53,6 +61,11 @@ export function ProviderFailoverRow({ text }: { text: string }) {
 				</div>
 			)}
 			{summary && <div className="mt-1.5 break-words pl-5 text-sm text-descriptionForeground">{summary}</div>}
+			{retryAt !== undefined && retryAt > now && (
+				<div className="mt-1.5 pl-5">
+					<ProviderCooldown label={`${from} is rate limited`} now={now} retryAt={retryAt} showRetryTime />
+				</div>
+			)}
 			{unavailable && (
 				<div className="mt-1.5 flex flex-col items-start gap-1 pl-5">
 					<button
