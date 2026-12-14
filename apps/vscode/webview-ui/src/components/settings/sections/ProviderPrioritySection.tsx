@@ -38,14 +38,20 @@ const MODE_OPTIONS: Array<{ value: FailoverMode; label: string; description: str
 ]
 
 const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ renderSectionHeader, onOpenApiConfiguration }) => {
-	const { apiConfiguration, mode: taskMode, providerFailoverMode, providerFailoverOrder, providerRetryAt } = useExtensionState()
+	const {
+		apiConfiguration,
+		mode: taskMode,
+		providerFailoverMode,
+		providerFailoverOrder,
+		providerRetryAt,
+		providerCredentialRevision,
+	} = useExtensionState()
 	const { providers } = useProviderListings()
 	const [pendingMode, setPendingMode] = useState<FailoverMode>()
 	const [failedMode, setFailedMode] = useState<FailoverMode>()
 	const [savingOrder, setSavingOrder] = useState(false)
-	const [saveFailed, setSaveFailed] = useState(false)
-	const [credentialsById, setCredentialsById] = useState<ReadonlyMap<string, boolean>>(new Map())
-	const [credentialsCheckFailed, setCredentialsCheckFailed] = useState(false)
+	const [failedOrder, setFailedOrder] = useState<{ baseKey: string; next: readonly ApiProvider[] }>()
+	const [credentialCheck, setCredentialCheck] = useState<{ key: string; byProvider?: ReadonlyMap<string, boolean> }>()
 	const [credentialsRetry, setCredentialsRetry] = useState(0)
 
 	const mode: FailoverMode = providerFailoverMode ?? "ask"
@@ -53,46 +59,60 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 	const activeProvider = selectedProvider ? toLegacyApiProvider(selectedProvider) : undefined
 
 	const order = useMemo(() => normalizeFailoverOrder(providerFailoverOrder ?? DEFAULT_FAILOVER_ORDER), [providerFailoverOrder])
+	const activeOutsideOrder = activeProvider && !order.includes(activeProvider) ? activeProvider : undefined
 	const retryTimes = Object.entries(providerRetryAt ?? {})
 	const lastRetryAt = Math.max(0, ...retryTimes.map(([, retryAt]) => retryAt))
 	const now = useCooldownClock(lastRetryAt || undefined)
 	const activeRetryTimes = new Map(retryTimes.filter(([, retryAt]) => retryAt > now))
-	const cooldownsOutsideOrder = [...activeRetryTimes].filter(([providerId]) => !order.includes(toLegacyApiProvider(providerId)))
+	const activeOutsideRetryAt = activeOutsideOrder ? activeRetryTimes.get(activeOutsideOrder) : undefined
+	const cooldownsOutsideOrder = [...activeRetryTimes].filter(([providerId]) => {
+		const canonicalId = toLegacyApiProvider(providerId)
+		return canonicalId !== activeOutsideOrder && !order.includes(canonicalId)
+	})
 
 	// State snapshots can recreate the array even when its contents are unchanged.
-	const orderKey = order.length ? JSON.stringify(order) : ""
+	const orderKey = JSON.stringify(order)
+	const credentialCheckKey = order.length ? JSON.stringify([orderKey, providerCredentialRevision, credentialsRetry]) : undefined
+	const currentCheck = credentialCheck?.key === credentialCheckKey ? credentialCheck : undefined
+	const credentialsById = currentCheck?.byProvider
+
 	useEffect(() => {
-		setCredentialsCheckFailed(false)
-		if (!orderKey) {
-			setCredentialsById(new Map())
+		if (credentialCheckKey === undefined) {
 			return
 		}
 		let cancelled = false
 		ModelsServiceClient.getProviderFailoverStatus(Empty.create())
 			.then(({ providers }) => {
 				if (!cancelled) {
-					setCredentialsById(
-						new Map(
+					setCredentialCheck({
+						key: credentialCheckKey,
+						byProvider: new Map(
 							providers.map(({ providerId, hasCredentials }) => [toLegacyApiProvider(providerId), hasCredentials]),
 						),
-					)
+					})
 				}
 			})
 			.catch(() => {
 				if (!cancelled) {
-					setCredentialsById(new Map())
-					setCredentialsCheckFailed(true)
+					setCredentialCheck({ key: credentialCheckKey })
 				}
 			})
 		return () => {
 			cancelled = true
 		}
-	}, [orderKey, credentialsRetry])
-	const hasMissingCredentials = order.some((providerId) => credentialsById.get(providerId) === false)
+	}, [credentialCheckKey])
+
+	useEffect(() => {
+		if (failedOrder && failedOrder.baseKey !== orderKey) {
+			setFailedOrder(undefined)
+		}
+	}, [orderKey, failedOrder])
+
+	const hasMissingCredentials = order.some((providerId) => credentialsById?.get(providerId) === false)
 	const nextFallback =
 		activeProvider && mode !== "stop"
 			? getNextFallback(
-					order.filter((providerId) => providerId !== activeProvider && credentialsById.get(providerId) === true),
+					order.filter((providerId) => providerId !== activeProvider && credentialsById?.get(providerId) === true),
 					(providerId) => activeRetryTimes.get(providerId),
 					now,
 				)
@@ -137,7 +157,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 
 	const commit = (next: readonly ApiProvider[]) => {
 		setSavingOrder(true)
-		setSaveFailed(false)
+		setFailedOrder(undefined)
 		void StateServiceClient.updateSettings(
 			UpdateSettingsRequest.create({
 				providerFailoverOrder: [...next],
@@ -146,7 +166,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 		)
 			.catch((error) => {
 				console.error("Failed to update provider failover order:", error)
-				setSaveFailed(true)
+				setFailedOrder({ baseKey: orderKey, next })
 			})
 			.finally(() => setSavingOrder(false))
 	}
@@ -220,6 +240,16 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 					)}
 				</div>
 
+				{activeOutsideOrder && (
+					<div className="mb-3 rounded-(--radius-surface) border border-hairline px-2 py-1.5">
+						<div className="text-xs text-description">Current provider in {taskMode === "plan" ? "Plan" : "Act"}</div>
+						<div className="truncate">{displayNameById.get(activeOutsideOrder) ?? activeOutsideOrder}</div>
+						{activeOutsideRetryAt !== undefined && (
+							<ProviderCooldown now={now} retryAt={activeOutsideRetryAt} showRetryTime />
+						)}
+					</div>
+				)}
+
 				<div className="mb-3">
 					<label className="block font-medium mb-1" htmlFor="provider-failover-order">
 						Fallback order
@@ -242,7 +272,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 										{providerId === nextFallback?.provider && nextFallback.retryAt === undefined && (
 											<div className="text-xs text-description">Next available fallback</div>
 										)}
-										{credentialsById.has(providerId) && (
+										{credentialsById?.has(providerId) && (
 											<div className="text-xs text-description">
 												{credentialsById.get(providerId)
 													? "Credentials found"
@@ -309,7 +339,12 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 							Open API Configuration
 						</button>
 					)}
-					{credentialsCheckFailed && (
+					{credentialCheckKey !== undefined && !currentCheck && (
+						<p className="mt-2 mb-0 text-xs text-description" role="status">
+							Checking credentials…
+						</p>
+					)}
+					{currentCheck && !credentialsById && (
 						<div className="mt-2 text-xs" role="status">
 							Could not check saved credentials.{" "}
 							<button
@@ -354,9 +389,15 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 							Restore default order
 						</button>
 					)}
-					{saveFailed && (
+					{failedOrder?.baseKey === orderKey && (
 						<p className="text-xs mt-2 mb-0" role="alert">
-							Could not save the fallback order. Try again.
+							Could not save the fallback order.{" "}
+							<button
+								className="bg-transparent border-none cursor-pointer text-link p-0 hover:underline"
+								onClick={() => commit(failedOrder.next)}
+								type="button">
+								Try again
+							</button>
 						</p>
 					)}
 				</div>

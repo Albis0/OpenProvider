@@ -176,10 +176,57 @@ describe("Provider Priority fallback order", () => {
 		getProviderFailoverStatus.mockResolvedValue({ providers: [{ providerId: "nvidia", hasCredentials: true }] })
 		openProviderPriority()
 
-		expect(await screen.findByRole("status")).toHaveTextContent("Could not check saved credentials")
+		expect(await screen.findByText("Could not check saved credentials.")).toBeInTheDocument()
 		expect(screen.queryByText("No credentials · skipped")).not.toBeInTheDocument()
 		fireEvent.click(screen.getByRole("button", { name: "Check again" }))
 		expect(await screen.findByText("Credentials found")).toBeInTheDocument()
+	})
+
+	it("refreshes credential availability on a config change and ignores stale results", async () => {
+		const order: ApiProvider[] = ["groq", "gemini"]
+		const apiConfiguration = { actModeApiProvider: "nvidia" } as const
+		const settings = { mode: "act", apiConfiguration } as const
+		const before = {
+			providers: [
+				{ providerId: "groq", hasCredentials: false },
+				{ providerId: "gemini", hasCredentials: true },
+			],
+		}
+		const after = {
+			providers: [
+				{ providerId: "groq", hasCredentials: true },
+				{ providerId: "gemini", hasCredentials: true },
+			],
+		}
+		setSavedOrder(order, undefined, { ...settings, providerCredentialRevision: 0 })
+		getProviderFailoverStatus.mockResolvedValueOnce(before)
+		const openApiConfiguration = vi.fn()
+		const view = openProviderPriority(openApiConfiguration)
+		const [groq, gemini] = screen.getAllByRole("listitem")
+		expect(await within(gemini).findByText("Next available fallback")).toBeInTheDocument()
+
+		const rerender = (revision: number) => {
+			setSavedOrder([...order], undefined, { ...settings, providerCredentialRevision: revision })
+			view.rerender(
+				<ProviderPrioritySection onOpenApiConfiguration={openApiConfiguration} renderSectionHeader={() => null} />,
+			)
+		}
+		rerender(0)
+		expect(getProviderFailoverStatus).toHaveBeenCalledOnce()
+
+		const finishOlderCheck = vi.fn<() => void>()
+		getProviderFailoverStatus
+			.mockImplementationOnce(() => new Promise((resolve) => finishOlderCheck.mockImplementation(() => resolve(before))))
+			.mockResolvedValueOnce(after)
+		rerender(1)
+		expect(screen.getByRole("status")).toHaveTextContent("Checking credentials")
+		expect(screen.queryByText("Next available fallback")).not.toBeInTheDocument()
+
+		rerender(2)
+		expect(await within(groq).findByText("Next available fallback")).toBeInTheDocument()
+		await act(async () => finishOlderCheck())
+		expect(within(groq).getByText("Next available fallback")).toBeInTheDocument()
+		expect(getProviderFailoverStatus).toHaveBeenCalledTimes(3)
 	})
 
 	it("counts down a rate limit received while settings are open", async () => {
@@ -212,6 +259,29 @@ describe("Provider Priority fallback order", () => {
 		expect(screen.getByText(/cooldown ends in/)).toBeInTheDocument()
 	})
 
+	it("shows the current provider outside the order for the selected mode and its cooldown only once", async () => {
+		const order: ApiProvider[] = ["groq"]
+		const apiConfiguration = { planModeApiProvider: "gemini", actModeApiProvider: "nvidia" } as const
+		const retryTimes = { gemini: Date.now() + 300_000 }
+		setSavedOrder(order, retryTimes, { mode: "plan", apiConfiguration })
+		const openApiConfiguration = vi.fn()
+		const view = openProviderPriority(openApiConfiguration)
+		expect(screen.getByText("Current provider in Plan")).toBeInTheDocument()
+		expect(screen.getByText("gemini")).toBeInTheDocument()
+		expect(screen.getAllByText(/cooldown ends in/)).toHaveLength(1)
+		expect(screen.queryByText("Recent rate limits outside the fallback list")).not.toBeInTheDocument()
+
+		setSavedOrder(order, retryTimes, { mode: "act", apiConfiguration })
+		await act(async () =>
+			view.rerender(
+				<ProviderPrioritySection onOpenApiConfiguration={openApiConfiguration} renderSectionHeader={() => null} />,
+			),
+		)
+		expect(screen.getByText("Current provider in Act")).toBeInTheDocument()
+		expect(screen.getByText("nvidia")).toBeInTheDocument()
+		expect(screen.getByText("Recent rate limits outside the fallback list")).toBeInTheDocument()
+	})
+
 	it("saves an empty order when the last provider is removed and keeps it on reopening settings", async () => {
 		setSavedOrder(["nvidia"])
 		const { unmount } = openProviderPriority()
@@ -228,20 +298,38 @@ describe("Provider Priority fallback order", () => {
 		expect(screen.getByText("The list is empty. OpenProvider will stay on the active provider.")).toBeInTheDocument()
 	})
 
-	it("can restore the built-in order after a save failure", async () => {
-		setSavedOrder([])
+	it("can retry the same order change after a save failure", async () => {
+		setSavedOrder(["nvidia", "groq"])
 		updateSettings.mockRejectedValueOnce(new Error("Save failed"))
 		openProviderPriority()
-		const restore = screen.getByRole("button", { name: "Restore default order" })
-		fireEvent.click(restore)
-		expect(restore).toBeDisabled()
+		const move = screen.getByRole("button", { name: "Move groq up" })
+		fireEvent.click(move)
+		expect(move).toBeDisabled()
 		expect(await screen.findByRole("alert")).toHaveTextContent("Could not save the fallback order")
 
-		fireEvent.click(restore)
-		await waitFor(() => expect(restore).toBeEnabled())
+		fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+		await waitFor(() => expect(move).toBeEnabled())
 		expect(updateSettings).toHaveBeenLastCalledWith(
-			expect.objectContaining({ providerFailoverOrder: DEFAULT_FAILOVER_ORDER, providerFailoverOrderSet: true }),
+			expect.objectContaining({ providerFailoverOrder: ["groq", "nvidia"], providerFailoverOrderSet: true }),
 		)
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+	})
+
+	it("dismisses a failed edit when a new saved order arrives", async () => {
+		setSavedOrder(["nvidia", "groq"])
+		updateSettings.mockRejectedValueOnce(new Error("Save failed"))
+		const openApiConfiguration = vi.fn()
+		const view = openProviderPriority(openApiConfiguration)
+		fireEvent.click(screen.getByRole("button", { name: "Remove nvidia" }))
+		expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument()
+
+		setSavedOrder(["nvidia", "gemini", "groq"])
+		await act(async () =>
+			view.rerender(
+				<ProviderPrioritySection onOpenApiConfiguration={openApiConfiguration} renderSectionHeader={() => null} />,
+			),
+		)
+		expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument()
+		expect(updateSettings).toHaveBeenCalledOnce()
 	})
 })

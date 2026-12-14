@@ -191,6 +191,7 @@ export class Controller {
 	private readonly providerCatalog: ProviderCatalog
 	private readonly providerConfigStoreSubscription: Disposable
 	private providerConfigStatePostScheduled = false
+	private providerCredentialRevision = 0
 
 	// Debounces/coalesces postStateToWebview() calls — see StatePostDebouncer.
 	private static readonly STATE_POST_DEBOUNCE_MS = 50
@@ -729,6 +730,9 @@ export class Controller {
 	}
 
 	private handleProviderConfigChange(event: ProviderConfigChange): void {
+		if (event.kind === "fields") {
+			this.providerCredentialRevision++
+		}
 		this.scheduleProviderConfigStatePost()
 
 		if (event.kind === "selection" && this.isSelectionForActiveModeProvider(event)) {
@@ -739,6 +743,7 @@ export class Controller {
 	}
 
 	handleApiConfigurationChanged(previous: ApiConfiguration, next: ApiConfiguration): void {
+		this.providerCredentialRevision++
 		this.providerChanges.handleApiConfigurationChanged(previous, next)
 	}
 
@@ -2170,6 +2175,7 @@ export class Controller {
 			const recoveryProviders = taskId && turnState.phase === "error" ? this.failover.getRecoveryProviders(taskId) : []
 			return {
 				...state,
+				providerCredentialRevision: this.providerCredentialRevision,
 				providerRetryAt: this.failover.getProviderRetryTimes(),
 				providerRecovery:
 					taskId && recoveryProviders.length > 0

@@ -47,6 +47,8 @@ export interface ExtensionState {
 	preferredLanguage?: string
 	providerFailoverMode?: FailoverMode
 	providerFailoverOrder?: ApiProvider[]
+	/** Invalidates cached credential checks when provider configuration changes. */
+	providerCredentialRevision?: number
 	/** Rate-limit cooldown deadlines by provider ID, in epoch milliseconds. */
 	providerRetryAt?: Record<string, number>
 	/** Backups offered for this task's current failed turn. */
