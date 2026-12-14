@@ -128,6 +128,34 @@ describe("formatProviderStreamError", () => {
 			retryAfterMs: 20_000,
 		});
 	});
+
+	it("prefers a provider's error code over the transport wrapper's code", () => {
+		const error = {
+			code: "ERR_BAD_REQUEST",
+			cause: {
+				responseBody: JSON.stringify({
+					error: { message: "Request rejected", code: "rate_limit_exceeded" },
+				}),
+			},
+		};
+		expect(formatProviderStreamError(error)).toEqual({
+			error: "Request rejected",
+			providerError: { code: "rate_limit_exceeded" },
+		});
+	});
+
+	it("reads the error type from a structured stream failure without an HTTP status", () => {
+		const body = JSON.stringify({
+			error: { message: "Service busy", type: "overloaded_error" },
+		});
+		expect(formatProviderStreamError(body)).toEqual({
+			error: "Service busy",
+			providerError: { code: "overloaded_error" },
+		});
+		expect(formatProviderStreamError(new Error(body)).providerError).toEqual({
+			code: "overloaded_error",
+		});
+	});
 });
 
 describe("ClineNotSubscribedError", () => {

@@ -1981,7 +1981,11 @@ describe("AgentRuntime", () => {
 					type: "finish",
 					reason: "error",
 					error: "Request rejected",
-					providerError: { statusCode: 429, retryAfterMs: 15_000 },
+					providerError: {
+						statusCode: 429,
+						retryAfterMs: 15_000,
+						code: "rate_limit_exceeded",
+					},
 				},
 			],
 		]);
@@ -1996,6 +2000,7 @@ describe("AgentRuntime", () => {
 			message: "Request rejected",
 			statusCode: 429,
 			retryAfterMs: 15_000,
+			code: "rate_limit_exceeded",
 		});
 		expect(onEvent).toHaveBeenCalledWith(
 			expect.objectContaining({ type: "run-failed", error: result.error }),

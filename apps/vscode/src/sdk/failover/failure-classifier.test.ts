@@ -151,6 +151,26 @@ describe("classifyFailure", () => {
 			expect(classifyFailure({ error: new Error(message) }).shouldFailover).toBe(false)
 		})
 
+		it.each([
+			"context_length_exceeded",
+			"insufficient_credits",
+			"invalid_api_key",
+			"permission_denied",
+		])("keeps a repeated %s error on the current provider even with a generic message", (code) => {
+			const error = Object.assign(new Error("Request rejected"), { code })
+			expect(classifyFailure({ error, priorFailuresThisTurn: 1 }).shouldFailover).toBe(false)
+		})
+
+		it("does not count an aborted request as a reason to switch", () => {
+			const error = new DOMException("The operation was aborted", "AbortError")
+			expect(classifyFailure({ error, priorFailuresThisTurn: 2 }).shouldFailover).toBe(false)
+		})
+
+		it("keeps a repeated context length error on the current provider", () => {
+			const error = new Error("This model's maximum context length is 8192 tokens.")
+			expect(classifyFailure({ error, priorFailuresThisTurn: 1 }).shouldFailover).toBe(false)
+		})
+
 		// Live string, and the near-miss the TPM patterns had to avoid: it talks
 		// about tokens and max_tokens, but the cause is an empty balance. Moving
 		// the user onto another paid provider is a spend they did not agree to.

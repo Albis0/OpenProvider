@@ -107,6 +107,22 @@ const RATE_LIMIT_CODES = new Set([
 
 const OVERLOADED_CODES = new Set(["unavailable", "overloaded", "overloadederror", "serverbusy", "capacityexceeded"])
 
+const TERMINAL_CODES = new Set([
+	"aborterr",
+	"aborted",
+	"authenticationerror",
+	"contextlengthexceeded",
+	"contextwindowexceeded",
+	"errcanceled",
+	"insufficientbalance",
+	"insufficientcredits",
+	"insufficientfunds",
+	"invalidapikey",
+	"modelnotfound",
+	"permissiondenied",
+	"unsupportedparameter",
+])
+
 /** Strips case, spaces, underscores and dashes so all spellings collapse to one. */
 function normalizeCode(value: unknown): string | undefined {
 	if (typeof value !== "string" || value.length === 0) {
@@ -164,6 +180,8 @@ const TERMINAL_PHRASES = [
 	/unauthorized/i,
 	/permission denied/i,
 	/insufficient (?:funds|credit|balance)/i,
+	/\b(?:maximum context length|context (?:window|length) exceeded)\b/i,
+	/\b(?:input|prompt) (?:is )?too long\b/i,
 	/model not found/i,
 	/unsupported parameter/i,
 ]
@@ -205,10 +223,19 @@ function extractStatus(error: unknown): number | undefined {
 function extractCode(error: unknown, message: string): string | undefined {
 	if (error && typeof error === "object") {
 		const record = error as Record<string, any>
-		const direct = record.code ?? record.error?.code ?? record.cause?.code ?? record.status_code ?? record.grpcStatus
-		const normalized = normalizeCode(direct)
-		if (normalized) {
-			return normalized
+		for (const candidate of [
+			record.code,
+			record.error?.code,
+			record.error?.status,
+			record.error?.type,
+			record.cause?.code,
+			record.status_code,
+			record.grpcStatus,
+		]) {
+			const code = normalizeCode(candidate)
+			if (code) {
+				return code
+			}
 		}
 	}
 	// gRPC-style errors commonly arrive as "ResourceExhausted: <detail>", where
@@ -244,9 +271,12 @@ export function classifyFailure(input: ClassifyInput): FailureClassification {
 		summary,
 	})
 
-	// Terminal first. A wrong key that fails on every provider must not be
-	// promoted to "repeated failure" by layer 4 and dragged across the chain.
-	if (TERMINAL_PHRASES.some((pattern) => pattern.test(message))) {
+	const code = extractCode(input.error, message)
+	if (
+		(input.error instanceof Error && input.error.name === "AbortError") ||
+		(code && TERMINAL_CODES.has(code)) ||
+		TERMINAL_PHRASES.some((pattern) => pattern.test(message))
+	) {
 		return terminate()
 	}
 
@@ -265,7 +295,6 @@ export function classifyFailure(input: ClassifyInput): FailureClassification {
 	}
 
 	// Layer 2 — machine-readable code.
-	const code = extractCode(input.error, message)
 	if (code) {
 		if (RATE_LIMIT_CODES.has(code)) {
 			return { kind: "rate-limit", shouldFailover: true, signal: "error-code", retryAfterMs, summary }

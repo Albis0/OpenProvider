@@ -232,6 +232,7 @@ export type AgentModelFinishReason =
 export interface AgentProviderErrorDetails {
 	statusCode?: number;
 	retryAfterMs?: number;
+	code?: string;
 }
 
 export type AgentModelEvent =

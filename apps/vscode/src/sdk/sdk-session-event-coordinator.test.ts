@@ -1,7 +1,7 @@
 import type { CoreSessionEvent } from "@cline/core"
 import type { ClineMessage, TurnPhase } from "@shared/ExtensionMessage"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { MessageTranslatorState } from "./message-translator"
+import { MessageTranslatorState, translateSessionEvent } from "./message-translator"
 import { PROVIDER_FAILURE_ERROR_TYPE, PROVIDER_FAILURE_PHASE } from "./provider-failure-telemetry"
 import { SdkSessionEventCoordinator, type SdkSessionEventCoordinatorOptions } from "./sdk-session-event-coordinator"
 
@@ -392,6 +392,56 @@ describe("SdkSessionEventCoordinator", () => {
 			await coordinator.handleSessionEvent(errorEvent)
 
 			expect(handleProviderFailure).toHaveBeenCalledWith({ error: RATE_LIMIT, sessionId: "session-123" })
+		})
+
+		it("keeps a recoverable SDK error as information while the main turn is running", async () => {
+			const handleProviderFailure = vi.fn(async () => true)
+			const { coordinator, options } = makeCoordinator({ handleProviderFailure })
+			const event: CoreSessionEvent = {
+				type: "agent_event",
+				payload: {
+					sessionId: "session-123",
+					event: { type: "error", error: new Error(RATE_LIMIT), recoverable: true, iteration: 1 },
+				},
+			}
+			options.translateSessionEvent.mockImplementationOnce(translateSessionEvent)
+
+			await coordinator.handleSessionEvent(event)
+
+			expect(handleProviderFailure).not.toHaveBeenCalled()
+			expect(options.captureProviderApiError).not.toHaveBeenCalled()
+			expect(options.setTurnPhase).not.toHaveBeenCalled()
+			expect(options.sessions.setRunning).not.toHaveBeenCalled()
+			expect(options.messages.appendAndEmit).toHaveBeenCalledWith(
+				[expect.objectContaining({ type: "say", say: "info", text: RATE_LIMIT })],
+				event,
+			)
+		})
+
+		it("does not switch the main task when a subagent reports a terminal provider error", async () => {
+			const handleProviderFailure = vi.fn(async () => true)
+			const { coordinator, options } = makeCoordinator({ handleProviderFailure })
+			options.translateSessionEvent.mockImplementationOnce(translateSessionEvent)
+
+			await coordinator.handleSessionEvent({
+				type: "agent_event",
+				payload: {
+					sessionId: "session-123",
+					event: {
+						type: "error",
+						error: new Error(RATE_LIMIT),
+						recoverable: false,
+						iteration: 1,
+						parentAgentId: "main-agent",
+					},
+				},
+			})
+
+			expect(handleProviderFailure).not.toHaveBeenCalled()
+			expect(options.captureProviderApiError).not.toHaveBeenCalled()
+			expect(options.setTurnPhase).not.toHaveBeenCalled()
+			expect(options.sessions.setRunning).not.toHaveBeenCalled()
+			expect(options.messages.appendAndEmit).not.toHaveBeenCalled()
 		})
 
 		it("clears every surface of the failure once the task has moved on", async () => {

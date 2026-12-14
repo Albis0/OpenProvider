@@ -1566,8 +1566,20 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 		}
 
 		case "error": {
-			finalizeDanglingCompaction(state, messages, "failed")
+			if (!event.recoverable) {
+				finalizeDanglingCompaction(state, messages, "failed")
+			}
 			if (state.isSuppressedToolApprovalDenial(event.error)) {
+				break
+			}
+			if (event.recoverable) {
+				messages.push({
+					ts: state.nextTs(),
+					type: "say",
+					say: "info",
+					text: event.error?.message ?? String(event.error ?? "Unknown agent error"),
+					partial: false,
+				})
 				break
 			}
 
@@ -1680,7 +1692,11 @@ export function translateSessionEvent(event: CoreSessionEvent, state: MessageTra
 			if (agentEvent.type === "done") {
 				result.turnComplete = true
 			}
-			if (agentEvent.type === "error" && !state.isSuppressedToolApprovalDenial(agentEvent.error)) {
+			if (
+				agentEvent.type === "error" &&
+				!agentEvent.recoverable &&
+				!state.isSuppressedToolApprovalDenial(agentEvent.error)
+			) {
 				result.turnComplete = true
 			}
 
@@ -2183,7 +2199,6 @@ export function reshapeErrorForWebview(
 			},
 		})
 	}
-
 
 	// For other structured errors, pass through the parsed JSON so
 	// ClineError.parse() can still extract what it can.

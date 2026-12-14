@@ -136,6 +136,8 @@ export function formatProviderStreamError(error: unknown): {
 	const providerError: AgentProviderErrorDetails = {};
 	const visited = new Set<object>();
 	let bodyRetryDelay: number | undefined;
+	let transportCode: string | undefined;
+	error = typeof error === "string" ? parseResponseBody(error) : error;
 
 	// An SDK retry wrapper exposes the final HTTP error as lastError.
 	while (typeof error === "object" && error !== null && !visited.has(error)) {
@@ -153,16 +155,31 @@ export function formatProviderStreamError(error: unknown): {
 		providerError.retryAfterMs ??=
 			parseRetryAfterHeader(record.responseHeaders) ??
 			parseRetryAfterHeader(response?.headers);
-		bodyRetryDelay ??=
-			parseGoogleRetryInfo(record.responseBody) ??
-			parseGoogleRetryInfo(response?.data);
+		for (const body of [
+			parseResponseBody(record.responseBody),
+			parseResponseBody(response?.data),
+			asRecord(record.error),
+			parseResponseBody(record.message),
+		]) {
+			const payload = asRecord(body?.error) ?? body;
+			providerError.code ??= readErrorCode(
+				payload?.code,
+				payload?.status,
+				payload?.type,
+			);
+			bodyRetryDelay ??= parseGoogleRetryInfo(body);
+		}
+		transportCode =
+			readErrorCode(record.code, record.grpcStatus) ?? transportCode;
 		error = record.lastError ?? record.cause;
 	}
 	providerError.retryAfterMs ??= bodyRetryDelay;
+	providerError.code ??= transportCode;
 
 	if (
 		providerError.statusCode === undefined &&
-		providerError.retryAfterMs === undefined
+		providerError.retryAfterMs === undefined &&
+		providerError.code === undefined
 	) {
 		return { error: message };
 	}
@@ -175,15 +192,32 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 		: undefined;
 }
 
-function parseGoogleRetryInfo(body: unknown): number | undefined {
+function parseResponseBody(body: unknown): Record<string, unknown> | undefined {
 	if (typeof body === "string") {
+		if (!body.trimStart().startsWith("{")) {
+			return undefined;
+		}
 		try {
 			body = JSON.parse(body) as unknown;
 		} catch {
 			return undefined;
 		}
 	}
-	const payload = asRecord(body);
+	return asRecord(body);
+}
+
+function readErrorCode(...values: unknown[]): string | undefined {
+	return values.find(
+		(value): value is string =>
+			typeof value === "string" &&
+			value.toLowerCase() !== "error" &&
+			/^[a-z0-9][a-z0-9._-]{0,79}$/i.test(value),
+	);
+}
+
+function parseGoogleRetryInfo(
+	payload: Record<string, unknown> | undefined,
+): number | undefined {
 	const details = asRecord(payload?.error)?.details ?? payload?.details;
 	if (!Array.isArray(details)) {
 		return undefined;

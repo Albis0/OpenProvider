@@ -276,8 +276,15 @@ export class SdkSessionEventCoordinator {
 		}
 
 		const agentEvent: AgentEvent = event.payload.event
+		if (
+			(agentEvent.type !== "error" && agentEvent.type !== "done") ||
+			agentEvent.parentAgentId ||
+			this.options.messageTranslatorState.hasRunningSpawnAgents()
+		) {
+			return undefined
+		}
 		if (agentEvent.type === "error") {
-			if (agentEvent.error == null) {
+			if (agentEvent.recoverable || agentEvent.error == null) {
 				return undefined
 			}
 			return {
@@ -286,7 +293,7 @@ export class SdkSessionEventCoordinator {
 				errorType: PROVIDER_FAILURE_ERROR_TYPE.SDK_AGENT_ERROR,
 			}
 		}
-		if (agentEvent.type === "done" && agentEvent.reason === "error") {
+		if (agentEvent.reason === "error") {
 			const errorMessage = agentEvent.text.trim() || "SDK agent finished with error"
 			return {
 				sessionId: event.payload.sessionId,

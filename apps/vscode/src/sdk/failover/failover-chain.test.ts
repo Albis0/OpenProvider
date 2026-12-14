@@ -131,6 +131,14 @@ describe("failover chain, from a real provider error", () => {
 		])
 	})
 
+	it("switches on a provider code even when the message supplies no quota clue", async () => {
+		const error = Object.assign(new Error("Request rejected"), { code: "rate_limit_exceeded" })
+
+		expect(await harness.fail(error, "nvidia")).toBe(true)
+		expect(harness.config().actModeApiProvider).toBe("groq")
+		expect(harness.coordinator.getProviderRetryTimes()).toHaveProperty("nvidia")
+	})
+
 	it("uses a later valid text hint for the retry time after switching providers", async () => {
 		const error = new Error("Rate limit reached. Retry after the quota resets. Please try again in 18.25s.")
 
