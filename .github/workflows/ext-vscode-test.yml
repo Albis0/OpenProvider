@@ -180,10 +180,9 @@ jobs:
             # the workflow `run:` blocks below.
 
             - name: Cache VS Code test runtime
-              if: runner.os == 'Windows'
               uses: actions/cache@v4
               with:
-                  path: .vscode-test
+                  path: apps/vscode/.vscode-test
                   key: vscode-test-runtime-${{ runner.os }}-${{ env.VSCODE_TEST_VERSION }}
 
             # Build the extension and tests (without redundant checks)
@@ -233,7 +232,21 @@ jobs:
             - name: Extension Integration Tests - Linux
               id: integration_tests_linux
               if: ${{ !cancelled() && steps.build_step.outcome == 'success' && runner.os == 'Linux' }}
-              run: xvfb-run -a bun run test:coverage
+              run: |
+                  for attempt in 1 2 3; do
+                    if node --input-type=module -e '
+                      import { downloadAndUnzipVSCode } from "@vscode/test-electron";
+                      await downloadAndUnzipVSCode(process.env.VSCODE_TEST_VERSION);
+                    '; then
+                      exec xvfb-run -a bun run test:coverage
+                    fi
+                    if [ "$attempt" -lt 3 ]; then
+                      echo "Could not download the VS Code test runtime (attempt $attempt/3). Retrying in 5 seconds."
+                      sleep 5
+                    fi
+                  done
+                  echo "::error::Could not prepare the VS Code test runtime after 3 attempts."
+                  exit 1
 
             - name: Extension Integration Tests - Non-Linux
               id: integration_tests_non_linux

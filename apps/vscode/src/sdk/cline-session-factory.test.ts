@@ -15,6 +15,7 @@ import {
 	createHistoryItemFromSession,
 	getDefaultModelIdForProvider,
 	getHistoryItemById,
+	hasProviderFailoverCredentials,
 	normalizeProviderReasoningSettings,
 	normalizeSdkBaseUrl,
 	resolveApiKey,
@@ -109,6 +110,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+	vi.unstubAllEnvs()
 	process.env.CLINE_GLOBAL_SETTINGS_PATH = previousGlobalSettingsPath
 	process.env.CLINE_DATA_DIR = previousDataDir
 	fs.rmSync(tempDir, { recursive: true, force: true })
@@ -397,7 +399,43 @@ describe("buildSessionConfig", () => {
 		expect(mocks.providerSettingsManager.getProviderSettings).toHaveBeenCalledWith("openai-compatible")
 	})
 
+	it("trims saved API keys and falls through to SDK settings when the legacy value is blank", () => {
+		expect(resolveApiKey("groq", { groqApiKey: " \t\n " })).toBeUndefined()
+		expect(resolveApiKey("groq", { groqApiKey: "  configured-test-key\n" })).toBe("configured-test-key")
+		expect(mocks.providerSettingsManager.getProviderSettings).toHaveBeenCalledTimes(1)
+
+		mocks.providerSettingsManager.getProviderSettings.mockReturnValue({ provider: "groq", apiKey: "stored-test-key" })
+		expect(resolveApiKey("groq", { groqApiKey: "  " })).toBe("stored-test-key")
+	})
+
+	it("reports an environment key as available for a provider's default endpoint without returning the key", async () => {
+		vi.stubEnv("GROQ_API_KEY", "  environment-test-key  ")
+
+		const response = await getProviderFailoverStatus(
+			{
+				stateManager: {
+					getApiConfiguration: () => ({ groqApiKey: " " }),
+					getGlobalSettingsKey: () => ["groq"] as const,
+				},
+			},
+			{},
+		)
+
+		expect(response).toEqual({ providers: [{ providerId: "groq", hasCredentials: true }] })
+		vi.stubEnv("GROQ_API_KEY", "  ")
+		expect(hasProviderFailoverCredentials("groq", {})).toBe(false)
+	})
+
+	it("requires saved credentials for a custom endpoint even when the default service has an environment key", () => {
+		vi.stubEnv("OPENAI_API_KEY", "environment-test-key")
+		const customConfig = { openAiBaseUrl: "https://compatible.example.test/v1" }
+		expect(hasProviderFailoverCredentials("openai", customConfig)).toBe(false)
+		expect(hasProviderFailoverCredentials("openai", { ...customConfig, openAiApiKey: "custom-test-key" })).toBe(true)
+		expect(hasProviderFailoverCredentials("openai", { openAiBaseUrl: "https://api.openai.com/v1/" })).toBe(true)
+	})
+
 	it("reports key availability for the saved fallback order without returning credentials", async () => {
+		vi.stubEnv("GROQ_API_KEY", undefined)
 		mocks.providerSettingsManager.getProviderSettings.mockImplementation((providerId) =>
 			providerId === "nvidia" ? { provider: "nvidia", apiKey: "nvidia-settings-test-key" } : undefined,
 		)

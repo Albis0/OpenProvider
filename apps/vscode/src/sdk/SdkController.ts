@@ -50,7 +50,7 @@ import { AuthService, LogoutReason } from "./auth-service"
 import {
 	buildStartSessionInput,
 	createHistoryItemFromSession,
-	resolveApiKey,
+	hasProviderFailoverCredentials,
 	resolveSessionModelId,
 } from "./cline-session-factory"
 import { classifyFailure } from "./failover/failure-classifier"
@@ -540,9 +540,7 @@ export class Controller {
 				this.stateManager.setApiConfiguration(next)
 				return this.providerChanges.handleApiConfigurationChanged(previous, next)
 			},
-			// The same key resolution the session factory uses at startup, so a
-			// provider is only chosen if it would actually be able to run.
-			hasCredentials: (providerId, config) => !!resolveApiKey(providerId, config),
+			hasCredentials: hasProviderFailoverCredentials,
 			normalizeSwitch: (previous, next) =>
 				normalizeProviderSwitchModel(this.providerConfigStore, previous, next, { preferSavedSelection: true }),
 			resolveSwitchModel: resolveSessionModelId,

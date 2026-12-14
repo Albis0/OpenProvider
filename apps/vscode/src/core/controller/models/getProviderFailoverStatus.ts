@@ -1,5 +1,5 @@
 import type { ApiConfiguration } from "@shared/api"
-import { resolveApiKey } from "@/sdk/cline-session-factory"
+import { hasProviderFailoverCredentials } from "@/sdk/cline-session-factory"
 import type { Empty } from "@/shared/proto/cline/common"
 import { ProviderFailoverStatusResponse } from "@/shared/proto/cline/models"
 import { DEFAULT_FAILOVER_ORDER, normalizeFailoverOrder } from "@/shared/provider-failover"
@@ -19,7 +19,7 @@ export async function getProviderFailoverStatus(
 	return ProviderFailoverStatusResponse.create({
 		providers: order.map((providerId) => ({
 			providerId,
-			hasCredentials: Boolean(resolveApiKey(providerId, config)),
+			hasCredentials: hasProviderFailoverCredentials(providerId, config),
 		})),
 	})
 }

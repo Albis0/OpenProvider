@@ -11,7 +11,6 @@
 import {
 	type ClineCoreStartInput,
 	type CoreSessionConfig,
-	getProviderAuthHandler,
 	type ProviderSettings,
 	readCompactionStrategyGlobally,
 	resolveProviderApiKeyFromSettings,
@@ -416,61 +415,42 @@ export function getDefaultModelIdForProvider(providerId: string): string | undef
 // ---------------------------------------------------------------------------
 
 /**
- * Resolve the API key for a given provider from the ApiConfiguration.
- *
- * For SDK-managed OAuth providers, reads the OAuth token from providers.json
- * via ProviderSettingsManager (the single source of truth for credentials).
+ * Resolve credentials from VS Code settings and the SDK's provider settings store.
+ * The SDK auth registry handles OAuth providers and shared credential storage.
  */
 export function resolveApiKey(providerId: string, config: ApiConfiguration): string | undefined {
-	const authHandler = getProviderAuthHandler(providerId)
-	if (authHandler) {
-		const keyField = PROVIDER_API_KEY_MAP[providerId]
-		const configuredApiKey = keyField ? (config[keyField] as string | undefined)?.trim() : undefined
-		if (configuredApiKey) {
-			return configuredApiKey
-		}
-
-		// Read from providers.json via the shared ProviderSettingsManager. This is
-		// intentionally keyed by the requested provider so SDK auth metadata can
-		// resolve shared storage (e.g. cline-pass -> cline) without VS Code
-		// hardcoding provider exceptions.
-		try {
-			const manager = getProviderSettingsManager()
-			const apiKey = resolveProviderApiKeyFromSettings(manager, providerSettingsProviderId(providerId))?.trim()
-			if (apiKey) {
-				return apiKey
-			}
-		} catch {
-			Logger.warn(`[SessionFactory] Failed to read ${providerId} credentials from providers.json`)
-		}
-
-		return undefined
+	const canonicalId = toLegacyApiProvider(providerId)
+	const keyField = PROVIDER_API_KEY_MAP[canonicalId]
+	const rawKey = keyField ? config[keyField] : undefined
+	const configuredApiKey = typeof rawKey === "string" ? rawKey.trim() : undefined
+	if (configuredApiKey) {
+		return configuredApiKey
 	}
 
-	// For all other providers, look up the API key field name
-	const keyField = PROVIDER_API_KEY_MAP[providerId]
-	if (keyField) {
-		const apiKey = config[keyField] as string | undefined
-		if (apiKey) {
-			return apiKey
-		}
-	}
-
-	// SDK-backed API-key providers save credentials in providers.json instead
-	// of legacy ApiConfiguration fields. Fall back to that store so providers
-	// exposed through the SDK settings UI still receive credentials at task
-	// startup.
 	try {
 		const manager = getProviderSettingsManager()
-		const apiKey = resolveProviderApiKeyFromSettings(manager, providerSettingsProviderId(providerId))?.trim()
-		if (apiKey) {
-			return apiKey
-		}
+		return resolveProviderApiKeyFromSettings(manager, providerSettingsProviderId(canonicalId))?.trim() || undefined
 	} catch {
-		Logger.warn(`[SessionFactory] Failed to read ${providerId} API key from providers.json`)
+		Logger.warn(`[SessionFactory] Failed to read ${canonicalId} credentials from providers.json`)
+		return undefined
+	}
+}
+
+export function hasProviderFailoverCredentials(providerId: string, config: ApiConfiguration): boolean {
+	const canonicalId = toLegacyApiProvider(providerId)
+	if (resolveApiKey(canonicalId, config)) {
+		return true
 	}
 
-	return undefined
+	const provider = MODEL_COLLECTIONS_BY_PROVIDER_ID[toSdkProviderId(canonicalId)]?.provider
+	if (!provider?.env?.some((name) => Boolean(process.env[name]?.trim()))) {
+		return false
+	}
+
+	// The SDK supplies environment keys at inference time. Selecting a custom
+	// fallback endpoint automatically requires credentials saved for that provider.
+	const endpoint = resolveBaseUrl(canonicalId, config)
+	return !endpoint || endpoint.replace(/\/$/, "") === provider.baseUrl?.replace(/\/$/, "")
 }
 
 /**
