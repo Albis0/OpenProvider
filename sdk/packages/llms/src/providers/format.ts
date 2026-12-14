@@ -135,20 +135,30 @@ export function formatProviderStreamError(error: unknown): {
 	const message = extractErrorMessage(error);
 	const providerError: AgentProviderErrorDetails = {};
 	const visited = new Set<object>();
+	let bodyRetryDelay: number | undefined;
 
 	// An SDK retry wrapper exposes the final HTTP error as lastError.
 	while (typeof error === "object" && error !== null && !visited.has(error)) {
 		visited.add(error);
 		const record = error as Record<string, unknown>;
-		const statusCode = record.statusCode ?? record.status;
-		if (typeof statusCode === "number" && Number.isInteger(statusCode)) {
-			providerError.statusCode ??= statusCode;
-		}
-		providerError.retryAfterMs ??= parseRetryAfterHeader(
-			record.responseHeaders,
+		const response = asRecord(record.response);
+		providerError.statusCode ??= [
+			record.statusCode,
+			record.status,
+			response?.status,
+		].find(
+			(value): value is number =>
+				typeof value === "number" && Number.isInteger(value),
 		);
+		providerError.retryAfterMs ??=
+			parseRetryAfterHeader(record.responseHeaders) ??
+			parseRetryAfterHeader(response?.headers);
+		bodyRetryDelay ??=
+			parseGoogleRetryInfo(record.responseBody) ??
+			parseGoogleRetryInfo(response?.data);
 		error = record.lastError ?? record.cause;
 	}
+	providerError.retryAfterMs ??= bodyRetryDelay;
 
 	if (
 		providerError.statusCode === undefined &&
@@ -157,6 +167,43 @@ export function formatProviderStreamError(error: unknown): {
 		return { error: message };
 	}
 	return { error: message, providerError };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+	return typeof value === "object" && value !== null && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
+
+function parseGoogleRetryInfo(body: unknown): number | undefined {
+	if (typeof body === "string") {
+		try {
+			body = JSON.parse(body) as unknown;
+		} catch {
+			return undefined;
+		}
+	}
+	const payload = asRecord(body);
+	const details = asRecord(payload?.error)?.details ?? payload?.details;
+	if (!Array.isArray(details)) {
+		return undefined;
+	}
+	for (const detail of details) {
+		const record = asRecord(detail);
+		const value = record?.retryDelay;
+		if (
+			record?.["@type"] !== "type.googleapis.com/google.rpc.RetryInfo" ||
+			typeof value !== "string" ||
+			!/^\d+(?:\.\d{1,9})?s$/.test(value)
+		) {
+			continue;
+		}
+		const delay = Math.ceil(Number.parseFloat(value) * 1000);
+		if (Number.isSafeInteger(delay)) {
+			return delay;
+		}
+	}
+	return undefined;
 }
 
 function parseRetryAfterHeader(headers: unknown): number | undefined {

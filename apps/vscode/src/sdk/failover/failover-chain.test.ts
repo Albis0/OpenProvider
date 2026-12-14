@@ -131,6 +131,14 @@ describe("failover chain, from a real provider error", () => {
 		])
 	})
 
+	it("uses a later valid text hint for the retry time after switching providers", async () => {
+		const error = new Error("Rate limit reached. Retry after the quota resets. Please try again in 18.25s.")
+
+		expect(await harness.fail(error, "nvidia")).toBe(true)
+		expect(harness.coordinator.getProviderRetryTimes()).toEqual({ nvidia: 1_018_250 })
+		expect(bannerPayloads(harness.messages).at(-1)).toMatchObject({ fromRetryAt: 1_018_250 })
+	})
+
 	it("walks down the chain as each provider gives out", async () => {
 		await harness.fail(new Error(NVIDIA_RATE_LIMIT), "nvidia")
 		await harness.fail(new Error(NVIDIA_RATE_LIMIT), "groq")

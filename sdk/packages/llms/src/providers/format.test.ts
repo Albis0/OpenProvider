@@ -9,7 +9,7 @@ import {
 	isClineOrgIndividualInferenceSubscriptionMessage,
 	isClinePassLimitMessage,
 } from "./errors";
-import { extractErrorMessage } from "./format";
+import { extractErrorMessage, formatProviderStreamError } from "./format";
 
 describe("extractErrorMessage", () => {
 	it("extracts structured provider errors without fallback branches", () => {
@@ -62,6 +62,71 @@ describe("extractErrorMessage", () => {
 				],
 			}),
 		).toBe("Missing upstream API key");
+	});
+});
+
+describe("formatProviderStreamError", () => {
+	const retryBody = (retryDelay: string) => ({
+		error: {
+			message: "Quota exhausted",
+			details: [
+				{
+					"@type": "type.googleapis.com/google.rpc.RetryInfo",
+					retryDelay,
+				},
+			],
+		},
+	});
+
+	it("retains the status and Retry-After from a wrapped HTTP response", () => {
+		const error = new Error("Request failed", {
+			cause: {
+				status: "failed",
+				response: {
+					status: 429,
+					headers: new Headers({
+						"Retry-After": "15",
+						"Set-Cookie": "ignored",
+					}),
+				},
+			},
+		});
+
+		expect(formatProviderStreamError(error)).toEqual({
+			error: "Request failed",
+			providerError: { statusCode: 429, retryAfterMs: 15_000 },
+		});
+	});
+
+	it.each([
+		["12.250000001s", 12_251],
+		["0s", 0],
+		["-1s", undefined],
+		["25ms", undefined],
+	])("reads a Google RetryInfo duration of %s", (value, retryAfterMs) => {
+		const error = {
+			statusCode: 429,
+			responseBody: JSON.stringify(retryBody(value)),
+		};
+
+		expect(formatProviderStreamError(error)).toEqual({
+			error: "Quota exhausted",
+			providerError: { statusCode: 429, retryAfterMs },
+		});
+	});
+
+	it("uses the HTTP retry header before the body delay across error wrappers", () => {
+		const error = {
+			responseBody: retryBody("8s"),
+			cause: {
+				response: { status: 429, headers: { "RETRY-AFTER": "20" } },
+			},
+		};
+
+		expect(formatProviderStreamError(error).providerError).toEqual({
+			statusCode: 429,
+			retryAfterMs: 20_000,
+		});
 	});
 });
 

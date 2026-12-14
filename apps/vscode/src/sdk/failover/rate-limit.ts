@@ -1,4 +1,4 @@
-const RETRY_PREFIX = /\bretry[- ]?after[ \t]*:[ \t]*|\b(?:retry|try again)\s+(?:in|after)\s+/i
+const RETRY_PREFIX = /\bretry[- ]?after[ \t]*:[ \t]*|\b(?:retry|try again)\s+(?:in|after)\s+/gi
 const DURATION_PART = /[ \t]*(\d+(?:\.\d+)?)[ \t]*(milliseconds?|minutes?|seconds?|hours?|days?|ms|[dhms])(?![a-z])/iy
 const HEADER_SECONDS = /^\d+(?:\.\d+)?[ \t]*(?:$|[\r\n,;]|\.(?!\d))/
 
@@ -20,12 +20,17 @@ function unitToMilliseconds(unit: string): number {
 
 /** Reads an explicit delay from provider text when a structured retry header was unavailable. */
 export function parseRetryDelay(message: string): number | undefined {
-	const prefix = RETRY_PREFIX.exec(message)
-	if (!prefix) {
-		return undefined
+	for (const prefix of message.matchAll(RETRY_PREFIX)) {
+		const value = message.slice(prefix.index + prefix[0].length)
+		const delay = parseDelayAfterPrefix(value, /^retry[- ]?after\b/i.test(prefix[0]))
+		if (delay !== undefined) {
+			return delay
+		}
 	}
-	const value = message.slice(prefix.index + prefix[0].length)
+	return undefined
+}
 
+function parseDelayAfterPrefix(value: string, allowBareSeconds: boolean): number | undefined {
 	// The sticky matcher consumes the adjacent units in strings such as "1h20m" and "4s 500ms".
 	const parts = new RegExp(DURATION_PART)
 	let milliseconds = 0
@@ -42,7 +47,7 @@ export function parseRetryDelay(message: string): number | undefined {
 	}
 
 	if (!Number.isFinite(previousScale)) {
-		const seconds = /^retry[- ]?after\b/i.test(prefix[0]) ? HEADER_SECONDS.exec(value) : null
+		const seconds = allowBareSeconds ? HEADER_SECONDS.exec(value) : null
 		if (!seconds) {
 			return undefined
 		}

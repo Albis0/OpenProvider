@@ -180,6 +180,8 @@ describe("parseRetryDelay", () => {
 		["Retry in 30 requests", undefined],
 		["Retry-after: 30 widgets", undefined],
 		["Retry in 5m 6m", undefined],
+		["Retry after your quota resets. Please try again in 18.25s.", 18_250],
+		["Retry-after: n/a\r\nRetry-after: 45", 45_000],
 	])("interprets %j as %s milliseconds", (message, expected) => {
 		expect(parseRetryDelay(message)).toBe(expected)
 	})
