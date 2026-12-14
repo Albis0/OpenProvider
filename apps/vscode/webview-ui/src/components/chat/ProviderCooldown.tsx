@@ -1,3 +1,4 @@
+import { formatCooldownDuration } from "@shared/provider-failover"
 import { useEffect, useState } from "react"
 
 export function useCooldownClock(retryAt: number | undefined): number {
@@ -41,18 +42,7 @@ export function ProviderCooldown({
 	if (remainingMs <= 0 || !Number.isFinite(deadline.getTime())) {
 		return null
 	}
-	const seconds = Math.ceil(remainingMs / 1000)
-	const days = Math.floor(seconds / 86_400)
-	const hours = Math.floor((seconds % 86_400) / 3600)
-	const minutes = Math.floor((seconds % 3600) / 60)
-	const remainingSeconds = seconds % 60
-	const duration = days
-		? `${days}d ${hours}h`
-		: hours
-			? `${hours}h ${minutes}m`
-			: minutes
-				? `${minutes}m ${remainingSeconds}s`
-				: `${remainingSeconds}s`
+	const duration = formatCooldownDuration(remainingMs)
 	const localTime = localRetryTime.format(deadline)
 	return (
 		<div className="text-xs text-description tabular-nums">

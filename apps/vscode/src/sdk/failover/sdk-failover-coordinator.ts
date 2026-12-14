@@ -11,6 +11,7 @@ import type { ClineMessage } from "@shared/ExtensionMessage"
 import {
 	DEFAULT_FAILOVER_ORDER,
 	type FailoverMode,
+	formatCooldownDuration,
 	normalizeFailoverOrder,
 	type ProviderFailoverNotice,
 } from "@shared/provider-failover"
@@ -86,6 +87,8 @@ interface ProviderSwitchPlan {
 	config: ApiConfiguration
 	modelId?: string
 }
+
+type SwitchAuthorization = "automatic" | "confirmed" | "manual"
 
 export class SdkFailoverCoordinator {
 	/**
@@ -216,7 +219,7 @@ export class SdkFailoverCoordinator {
 		this.beginTurn()
 		const attempt = { failedProviderId: recovery.active, summary: "Retrying the interrupted request." }
 		const plan = this.planSwitch(provider, recovery.mode, this.options.getApiConfiguration())
-		return this.switchTo(plan, attempt, resume, true)
+		return this.switchTo(plan, attempt, resume, "manual")
 	}
 
 	private isEligibleBackup(provider: ApiProvider, config: ApiConfiguration): boolean {
@@ -360,7 +363,7 @@ export class SdkFailoverCoordinator {
 				this.isRetrying = false
 			}
 		}
-		void this.switchTo(plan, attempt, resume, isRateLimit)
+		void this.switchTo(plan, attempt, resume, mode === "ask" ? "confirmed" : "automatic")
 		return { kind: "switched", to: next.provider }
 	}
 
@@ -373,13 +376,24 @@ export class SdkFailoverCoordinator {
 		const switchAnswer = `Switch to ${provider}`
 		const from = attempt.failedProviderId ?? "The provider"
 		const model = modelId ? `\n\nModel on ${provider}: ${modelId}` : ""
+		const retryAt = this.getSourceRetryAt(attempt)
+		const remainingMs = retryAt === undefined ? 0 : retryAt - this.now()
+		const cooldown =
+			remainingMs > 0 ? `\n\nCooldown remaining at the time of this prompt · ${formatCooldownDuration(remainingMs)}` : ""
 
 		const answer = await this.options.askQuestion(
-			`${from} ${describeFailureKind(attempt.kind ?? "rate-limit")}.\n\n${attempt.summary}${model}\n\nChoose “${switchAnswer}” to continue.`,
+			`${from} ${describeFailureKind(attempt.kind ?? "rate-limit")}.\n\n${attempt.summary}${cooldown}${model}\n\nChoose “${switchAnswer}” to continue.`,
 			[switchAnswer, STAY_ANSWER],
 		)
 
 		return answer.trim().toLowerCase() === switchAnswer.toLowerCase()
+	}
+
+	private getSourceRetryAt(attempt: FailoverAttempt): number | undefined {
+		const providerId = attempt.failedProviderId
+		return providerId && (attempt.kind ?? "rate-limit") === "rate-limit"
+			? this.readCooldowns().get(toLegacyApiProvider(providerId))
+			: undefined
 	}
 
 	/**
@@ -414,16 +428,14 @@ export class SdkFailoverCoordinator {
 	}
 
 	private switchTo(
-		{ provider, mode, previous, config, modelId }: ProviderSwitchPlan,
+		plan: ProviderSwitchPlan,
 		attempt: FailoverAttempt,
 		resume: () => boolean,
-		showSourceCooldown: boolean,
+		authorization: SwitchAuthorization,
 	): Promise<boolean> {
+		const { provider, previous, config, modelId } = plan
 		const fromModelId = this.options.getSessionModelId?.()
-		const fromRetryAt =
-			showSourceCooldown && attempt.failedProviderId
-				? this.readCooldowns().get(toLegacyApiProvider(attempt.failedProviderId))
-				: undefined
+		const fromRetryAt = this.getSourceRetryAt(attempt)
 
 		Logger.log(
 			`[Failover] ${attempt.failedProviderId ?? "unknown"} ${describeFailureKind(attempt.kind ?? "rate-limit")}; switching to ${provider}`,
@@ -454,7 +466,7 @@ export class SdkFailoverCoordinator {
 		const pendingRebuild = this.options.applyApiConfiguration(config, previous)
 		// Automatic failover lets the old session's event handler finish while
 		// the queued rebuild waits for that session to become idle.
-		return this.resumeAfterSwitch(provider, mode, attempt, pendingRebuild, resume, announceSwitch)
+		return this.resumeAfterSwitch(plan, attempt, pendingRebuild, resume, announceSwitch, authorization)
 	}
 
 	/**
@@ -463,13 +475,14 @@ export class SdkFailoverCoordinator {
 	 * Manual recovery waits for the rebuilt session before dispatching the retry.
 	 */
 	private async resumeAfterSwitch(
-		provider: ApiProvider,
-		mode: Mode,
+		{ provider, mode, modelId }: ProviderSwitchPlan,
 		attempt: FailoverAttempt,
 		pendingRebuild: Promise<void> | void,
 		resume: () => boolean,
 		announceSwitch: () => void,
+		authorization: SwitchAuthorization,
 	): Promise<boolean> {
+		let failureReason = `Could not resume the request on ${provider}. Select Retry to continue.`
 		try {
 			if (pendingRebuild) {
 				await pendingRebuild
@@ -480,21 +493,30 @@ export class SdkFailoverCoordinator {
 			}
 			const config = this.options.getApiConfiguration()
 			const active = mode === "plan" ? config.planModeApiProvider : config.actModeApiProvider
+			const policy = this.options.getFailoverMode()
 			if (
 				this.options.getMode() === mode &&
 				active === provider &&
-				this.options.getFailoverMode() !== "stop" &&
-				this.isEligibleBackup(provider, config) &&
-				resume()
+				policy !== "stop" &&
+				this.isEligibleBackup(provider, config)
 			) {
-				announceSwitch()
-				return true
+				if (authorization === "automatic" && policy === "ask") {
+					failureReason = "The switching mode changed to Ask first. Review the selected provider, then select Retry."
+				} else if (
+					authorization === "confirmed" &&
+					(this.options.resolveSwitchModel?.(provider, mode, config) || undefined) !== modelId
+				) {
+					failureReason = `The fallback model for ${provider} changed before the retry. Review the model, then select Retry.`
+				} else if (resume()) {
+					announceSwitch()
+					return true
+				}
 			}
 		} catch (error) {
 			Logger.error(`[Failover] resume on ${provider} failed:`, error)
 		}
 		if (attempt.onResumeFailed && attempt.isCurrentTurn?.() !== false) {
-			this.announce(`Could not resume the request on ${provider}. Select Retry to continue.`)
+			this.announce(failureReason)
 			attempt.onResumeFailed()
 		}
 		return false

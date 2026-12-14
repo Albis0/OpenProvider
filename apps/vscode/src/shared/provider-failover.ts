@@ -29,6 +29,21 @@ export function getNextFallback(
 	return earliest
 }
 
+export function formatCooldownDuration(remainingMs: number): string {
+	const seconds = Math.ceil(remainingMs / 1000)
+	const days = Math.floor(seconds / 86_400)
+	const hours = Math.floor((seconds % 86_400) / 3600)
+	const minutes = Math.floor((seconds % 3600) / 60)
+	const remainingSeconds = seconds % 60
+	if (days) {
+		return `${days}d ${hours}h`
+	}
+	if (hours) {
+		return `${hours}h ${minutes}m`
+	}
+	return minutes ? `${minutes}m ${remainingSeconds}s` : `${remainingSeconds}s`
+}
+
 export interface ProviderFailoverNotice {
 	from: string
 	to: string

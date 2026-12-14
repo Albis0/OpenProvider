@@ -388,23 +388,81 @@ describe("SdkFailoverCoordinator", () => {
 	it("asks before switching in ask mode", async () => {
 		const { coordinator, askQuestion, resumeTurn, emitMessages } = makeCoordinator({
 			mode: "ask",
+			now: () => 1_000_000,
 			resolveSwitchModel: () => "llama-3.3-70b-versatile",
 			getSessionModelId: vi.fn().mockReturnValueOnce("source-model").mockReturnValue("runtime-backup-model"),
 		})
 
-		const outcome = await coordinator.handleRateLimit(attempt())
+		const outcome = await coordinator.handleRateLimit({ ...attempt(), retryAfterMs: 45_000 })
 
 		expect(askQuestion).toHaveBeenCalledTimes(1)
 		const [question, options] = askQuestion.mock.calls[0] as unknown as [string, string[]]
 		expect(question).toContain("nvidia")
 		expect(question).toContain("groq")
 		expect(question).toContain("Model on groq: llama-3.3-70b-versatile")
+		expect(question).toContain("Cooldown remaining at the time of this prompt · 45s")
 		expect(options).toHaveLength(2)
 		expect(outcome).toEqual({ kind: "switched", to: "groq" })
 		expect(resumeTurn).toHaveBeenCalledTimes(1)
 		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text)).toMatchObject({
 			fromModelId: "source-model",
 			toModelId: "runtime-backup-model",
+		})
+	})
+
+	it("does not show quota cooldown in an overload confirmation", async () => {
+		const { coordinator, askQuestion } = makeCoordinator({ mode: "ask" })
+
+		await coordinator.handleRateLimit({ ...attempt(), kind: "overloaded", retryAfterMs: 45_000 })
+
+		expect(askQuestion).toHaveBeenCalledWith(expect.stringContaining("nvidia is overloaded"), expect.any(Array))
+		expect(askQuestion).not.toHaveBeenCalledWith(expect.stringContaining("Cooldown remaining"), expect.any(Array))
+	})
+
+	it("stops the pending automatic retry if the policy changes to Ask first", async () => {
+		let finishRebuild!: () => void
+		const settings: { mode: FailoverMode; pendingRebuild: Promise<void> } = {
+			mode: "auto",
+			pendingRebuild: new Promise<void>((resolve) => {
+				finishRebuild = resolve
+			}),
+		}
+		const { coordinator, resumeTurn, emitMessages } = makeCoordinator(settings)
+		const onResumeFailed = vi.fn()
+
+		await coordinator.handleRateLimit({ ...attempt(), onResumeFailed })
+		settings.mode = "ask"
+		finishRebuild()
+		await vi.waitFor(() => expect(onResumeFailed).toHaveBeenCalledOnce())
+
+		expect(resumeTurn).not.toHaveBeenCalled()
+		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text)).toMatchObject({
+			unavailable: true,
+			summary: expect.stringContaining("The switching mode changed to Ask first"),
+		})
+	})
+
+	it("stops the confirmed retry when the selected model changes during the rebuild", async () => {
+		let finishRebuild!: () => void
+		let model = "approved-model"
+		const { coordinator, resumeTurn, emitMessages } = makeCoordinator({
+			mode: "ask",
+			resolveSwitchModel: () => model,
+			pendingRebuild: new Promise<void>((resolve) => {
+				finishRebuild = resolve
+			}),
+		})
+		const onResumeFailed = vi.fn()
+
+		await coordinator.handleRateLimit({ ...attempt(), onResumeFailed })
+		model = "different-model"
+		finishRebuild()
+		await vi.waitFor(() => expect(onResumeFailed).toHaveBeenCalledOnce())
+
+		expect(resumeTurn).not.toHaveBeenCalled()
+		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text)).toMatchObject({
+			unavailable: true,
+			summary: expect.stringContaining("The fallback model for groq changed before the retry"),
 		})
 	})
 
