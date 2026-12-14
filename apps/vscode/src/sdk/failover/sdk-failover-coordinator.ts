@@ -55,6 +55,7 @@ export interface SdkFailoverCoordinatorOptions {
 
 export interface FailoverAttempt {
 	failedProviderId: string | undefined
+	sourceSession?: object
 	taskId?: string
 	/** The provider's message, already summarized to one line. */
 	summary: string
@@ -119,6 +120,7 @@ export class SdkFailoverCoordinator {
 	 */
 	private cooldowns: Record<string, number> = {}
 	private recovery?: { taskId: string; mode: Mode; active: ApiProvider | undefined; providers: ApiProvider[] }
+	private sessionHandoff?: { sourceSession: object; outcome: Promise<FailoverOutcome> }
 
 	constructor(private readonly options: SdkFailoverCoordinatorOptions) {}
 
@@ -182,6 +184,7 @@ export class SdkFailoverCoordinator {
 	/** Called at the start of each send so a new turn starts with a clean slate. */
 	beginTurn(): void {
 		this.recovery = undefined
+		this.sessionHandoff = undefined
 		if (this.isRetrying) {
 			return
 		}
@@ -213,10 +216,12 @@ export class SdkFailoverCoordinator {
 		this.beginTurn()
 		const attempt = { failedProviderId: recovery.active, summary: "Retrying the interrupted request." }
 		const plan = this.planSwitch(provider, recovery.mode, this.options.getApiConfiguration())
-		return this.switchTo(plan, attempt, () => {
-			const config = this.options.getApiConfiguration()
-			return this.options.hasCredentials(provider, config) && !this.readCooldowns().has(provider) && resume()
-		})
+		return this.switchTo(plan, attempt, resume)
+	}
+
+	private isEligibleBackup(provider: ApiProvider, config: ApiConfiguration): boolean {
+		const order = normalizeFailoverOrder(this.options.getFailoverOrder() ?? DEFAULT_FAILOVER_ORDER)
+		return order.includes(provider) && this.options.hasCredentials(provider, config) && !this.readCooldowns().has(provider)
 	}
 
 	/** How many times this provider has already failed this turn. */
@@ -231,14 +236,36 @@ export class SdkFailoverCoordinator {
 		}
 	}
 
-	/**
-	 * Decides and, in "auto" mode, performs the switch.
-	 *
-	 * Returns what happened so the caller can choose how to surface the original
-	 * error: a successful switch replaces the error message with a notice, while
-	 * every other outcome leaves the normal error path alone.
-	 */
-	async handleRateLimit(attempt: FailoverAttempt): Promise<FailoverOutcome> {
+	getSessionHandoff(sourceSession: object | undefined): Promise<FailoverOutcome> | undefined {
+		const handoff = this.sessionHandoff
+		return handoff?.sourceSession === sourceSession ? handoff?.outcome : undefined
+	}
+
+	/** Shares the decision when the event stream and the send report the same handoff. */
+	handleRateLimit(attempt: FailoverAttempt): Promise<FailoverOutcome> {
+		const sourceSession = attempt.sourceSession
+		const existing = this.getSessionHandoff(sourceSession)
+		if (existing) {
+			return existing
+		}
+		const outcome = this.handleNewFailure(attempt)
+		if (sourceSession) {
+			this.sessionHandoff = { sourceSession, outcome }
+			const clearHandoff = () => {
+				if (this.sessionHandoff?.outcome === outcome) {
+					this.sessionHandoff = undefined
+				}
+			}
+			void outcome.then((result) => {
+				if (result.kind !== "switched") {
+					clearHandoff()
+				}
+			}, clearHandoff)
+		}
+		return outcome
+	}
+
+	private async handleNewFailure(attempt: FailoverAttempt): Promise<FailoverOutcome> {
 		this.recovery = undefined
 		const failedProvider = attempt.failedProviderId ? toLegacyApiProvider(attempt.failedProviderId) : undefined
 		// Record throttling even when the user plans to retry manually.
@@ -305,14 +332,11 @@ export class SdkFailoverCoordinator {
 			// The task mode, settings, or credentials can change while the prompt is open.
 			const current = this.options.getApiConfiguration()
 			const currentActive = taskMode === "plan" ? current.planModeApiProvider : current.actModeApiProvider
-			const currentOrder = normalizeFailoverOrder(this.options.getFailoverOrder() ?? DEFAULT_FAILOVER_ORDER)
 			if (
 				this.options.getMode() !== taskMode ||
 				currentActive !== active ||
 				this.options.getFailoverMode() === "stop" ||
-				!currentOrder.includes(next.provider) ||
-				!this.options.hasCredentials(next.provider, current) ||
-				this.readCooldowns().has(next.provider)
+				!this.isEligibleBackup(next.provider, current)
 			) {
 				return { kind: "declined" }
 			}
@@ -449,7 +473,13 @@ export class SdkFailoverCoordinator {
 			}
 			const config = this.options.getApiConfiguration()
 			const active = mode === "plan" ? config.planModeApiProvider : config.actModeApiProvider
-			if (this.options.getMode() === mode && active === provider && this.options.getFailoverMode() !== "stop" && resume()) {
+			if (
+				this.options.getMode() === mode &&
+				active === provider &&
+				this.options.getFailoverMode() !== "stop" &&
+				this.isEligibleBackup(provider, config) &&
+				resume()
+			) {
 				announceSwitch()
 				return true
 			}

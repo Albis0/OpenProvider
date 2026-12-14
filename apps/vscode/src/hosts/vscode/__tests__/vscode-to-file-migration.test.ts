@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, it } from "bun:test"
+import { afterEach, beforeEach, describe, it, mock } from "bun:test"
 import "should"
 import { ClineFileStorage } from "@shared/storage/ClineFileStorage"
 import { createStorageContext, type StorageContext } from "@shared/storage/storage-context"
@@ -8,6 +8,9 @@ import path from "path"
 import sinon from "sinon"
 import { getServerAuthHash } from "@/utils/mcpAuth"
 import { exportVSCodeStorageToSharedFiles } from "../vscode-to-file-migration"
+
+const getDocumentsPath = mock<() => Promise<string>>()
+mock.module("@/core/storage/documents-path", () => ({ getDocumentsPath }))
 
 /**
  * Create a minimal mock of VSCode's ExtensionContext for migration testing.
@@ -84,6 +87,7 @@ describe("vscode-to-file-migration", () => {
 		originalMcpSettingsPath = process.env.CLINE_MCP_SETTINGS_PATH
 		tempDir = path.join(os.tmpdir(), `migration-test-${Date.now()}-${Math.random().toString(36).slice(2)}`)
 		fs.mkdirSync(tempDir, { recursive: true })
+		getDocumentsPath.mockResolvedValue(path.join(tempDir, "Documents"))
 		process.env.CLINE_MCP_SETTINGS_PATH = path.join(tempDir, "runtime-mcp-settings", "cline_mcp_settings.json")
 
 		storageContext = createStorageContext({
@@ -295,6 +299,22 @@ describe("vscode-to-file-migration", () => {
 	})
 
 	describe("legacy MCP settings migration", () => {
+		it("imports a legacy MCP server from the Documents directory", async () => {
+			const directory = path.join(tempDir, "Documents", "Cline", "MCP")
+			fs.mkdirSync(directory, { recursive: true })
+			fs.writeFileSync(
+				path.join(directory, "cline_mcp_settings.json"),
+				JSON.stringify({ mcpServers: { fromDocuments: { command: "node" } } }),
+			)
+
+			const result = await exportVSCodeStorageToSharedFiles(createMockVSCodeContext() as any, storageContext)
+
+			result.mcpServersAdded.should.equal(1)
+			readSharedMcpSettings().mcpServers.fromDocuments.should.deepEqual({
+				transport: { type: "stdio", command: "node" },
+			})
+		})
+
 		function sharedMcpSettingsPath() {
 			return process.env.CLINE_MCP_SETTINGS_PATH!
 		}

@@ -386,6 +386,18 @@ export class Controller {
 				})
 			},
 			onSendError: async (error, sessionId) => {
+				const sourceSession = this.sessions.getActiveSession()
+				const handoff = this.failover.getSessionHandoff(sourceSession)
+				if (handoff) {
+					const outcome = await handoff.catch(() => undefined)
+					if (
+						outcome?.kind === "switched" ||
+						this.sessions.getActiveSession() !== sourceSession ||
+						this.turnStateTracker.currentPhase === "resumable"
+					) {
+						return
+					}
+				}
 				// A turn failed — the UI shows error recovery (Retry / Sign In / Add Credits).
 				void this.diffEdits.discardAllPreviews("turn error")
 				this.turnStateTracker.set("error")
@@ -420,7 +432,7 @@ export class Controller {
 					// before failover on purpose: switching would spend a second
 					// provider's quota on a problem that travels with the request,
 					// and would land on the new provider unrepaired anyway.
-				} else if (await this.tryFailoverOnProviderFailure(error, providerId, sessionId)) {
+				} else if (!handoff && (await this.tryFailoverOnProviderFailure(error, providerId, sessionId))) {
 					// The scheduled handoff will report whether the turn could resume.
 				} else {
 					this.captureProviderFailure({
@@ -680,14 +692,9 @@ export class Controller {
 			// The path that actually fires for provider errors. `onSendError`
 			// below covers the rarer case where the send itself rejects.
 			handleProviderFailure: ({ error, sessionId }) =>
-				// The active provider takes precedence over the session's. The
-				// session id is captured when the session starts, so after one
-				// failover it still names the provider we already moved off —
-				// and failover would then "switch" onto the provider it is
-				// already using, producing a no-op that reads as progress.
 				this.tryFailoverOnProviderFailure(
 					error,
-					this.getActiveProviderId() ?? this.getSessionProviderId(sessionId),
+					this.getSessionProviderId(sessionId) ?? this.getActiveProviderId(),
 					sessionId,
 				),
 		})
@@ -1026,27 +1033,29 @@ export class Controller {
 		providerId: string | undefined,
 		sessionId?: string,
 	): Promise<boolean> {
-		// Classification is layered rather than a regex list: NVIDIA's real rate
-		// limit ("ResourceExhausted: Worker local total request limit reached
-		// (32/32)") carries no 429 and no "rate limit" wording, and the old
-		// single-list check missed it silently. See failure-classifier.ts.
-		const classification = classifyFailure({
-			error,
-			providerId,
-			modelId: this.getTaskModelId(),
-			priorFailuresThisTurn: this.failover.failureCountFor(providerId),
-		})
-		this.failover.recordFailure(providerId)
-
-		if (!classification.shouldFailover) {
-			return false
-		}
-
-		const task = this.task
-		const epoch = this.messageTranslatorState.getMinter().epoch
+		const sourceSession = this.sessions.getActiveSession()
 		try {
+			const handoff = this.failover.getSessionHandoff(sourceSession)
+			if (handoff) {
+				return (await handoff).kind === "switched"
+			}
+			const classification = classifyFailure({
+				error,
+				providerId,
+				modelId: this.getTaskModelId(),
+				priorFailuresThisTurn: this.failover.failureCountFor(providerId),
+			})
+			this.failover.recordFailure(providerId)
+
+			if (!classification.shouldFailover) {
+				return false
+			}
+
+			const task = this.task
+			const epoch = this.messageTranslatorState.getMinter().epoch
 			const outcome = await this.failover.handleRateLimit({
 				failedProviderId: providerId,
+				sourceSession,
 				taskId: task?.taskId,
 				summary: classification.summary,
 				kind: classification.kind,

@@ -150,6 +150,73 @@ describe("SdkFailoverCoordinator", () => {
 		expect(onResumeFailed).not.toHaveBeenCalled()
 	})
 
+	it("shares a handoff across failure notifications from the same session", async () => {
+		const { coordinator, applyApiConfiguration, askQuestion } = makeCoordinator({
+			mode: "ask",
+			order: ["nvidia", "groq", "gemini"],
+		})
+		const sourceSession = {}
+
+		const streamed = coordinator.handleRateLimit({ ...attempt(), sourceSession })
+		const repeated = coordinator.handleRateLimit({ ...attempt(), sourceSession })
+		expect(repeated).toBe(streamed)
+		expect(await streamed).toEqual({ kind: "switched", to: "groq" })
+
+		// Another terminal notification can arrive after configuration already
+		// names the backup, while the failed session is still being replaced.
+		const late = await coordinator.handleRateLimit({ ...attempt("groq"), sourceSession })
+		expect(late).toEqual({ kind: "switched", to: "groq" })
+		expect(coordinator.getProviderRetryTimes()).toHaveProperty("nvidia")
+		expect(coordinator.getProviderRetryTimes()).not.toHaveProperty("groq")
+		expect(askQuestion).toHaveBeenCalledOnce()
+		expect(applyApiConfiguration).toHaveBeenCalledOnce()
+	})
+
+	it.each([
+		"removed from the order",
+		"missing credentials",
+		"on cooldown",
+	] as const)("returns to Retry if the backup is %s when the rebuild finishes", async (change) => {
+		let finishRebuild!: () => void
+		const pendingRebuild = new Promise<void>((resolve) => {
+			finishRebuild = resolve
+		})
+		const order: ApiProvider[] = ["nvidia", "groq"]
+		const keyed = ["nvidia", "groq"]
+		let cooldowns: Record<string, number> = {}
+		const { coordinator, resumeTurn, emitMessages } = makeCoordinator({
+			order,
+			keyed,
+			pendingRebuild,
+			now: () => 1_000_000,
+			cooldownStorage: {
+				read: () => cooldowns,
+				write: (retryTimes) => {
+					cooldowns = retryTimes
+				},
+			},
+		})
+		const onResumeFailed = vi.fn()
+
+		await coordinator.handleRateLimit({ ...attempt(), onResumeFailed })
+		switch (change) {
+			case "removed from the order":
+				order.pop()
+				break
+			case "missing credentials":
+				keyed.pop()
+				break
+			case "on cooldown":
+				cooldowns.groq = 1_030_000
+				break
+		}
+		finishRebuild()
+		await vi.waitFor(() => expect(onResumeFailed).toHaveBeenCalledOnce())
+
+		expect(resumeTurn).not.toHaveBeenCalled()
+		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text)).toMatchObject({ unavailable: true })
+	})
+
 	it("records the retry time without switching in stop mode", async () => {
 		const now = 1_000_000
 		const { coordinator, applyApiConfiguration, onCooldownChanged, resumeTurn } = makeCoordinator({
