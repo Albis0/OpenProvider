@@ -889,6 +889,12 @@ export class LocalRuntimeHost implements RuntimeHost {
 
 		return {
 			sessionId,
+			runtimeConfig: {
+				providerId: active.config.providerId,
+				modelId: active.config.modelId,
+				cwd: active.config.cwd,
+				workspaceRoot: resolveWorkspacePath(active.config),
+			},
 			manifest,
 			manifestPath,
 			messagesPath,

@@ -95,12 +95,62 @@ describe("SdkProviderChangeCoordinator", () => {
 		expect(options.rebuilds.request).toHaveBeenCalledWith("provider", expect.any(Function))
 	})
 
+	it("keeps the live working directory and workspace root when switching providers", async () => {
+		const activeSession = {
+			...makeActiveSession(),
+			startResult: {
+				sessionId: "old-session",
+				runtimeConfig: { cwd: "/other/packages/web", workspaceRoot: "/other" },
+				manifest: { cwd: "/stale", workspace_root: "/stale" },
+			},
+		}
+		const { coordinator, options } = makeCoordinator({ activeSession })
+
+		await coordinator.restartActiveSessionForProviderChange()
+
+		expect(options.getWorkspaceRoot).not.toHaveBeenCalled()
+		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({
+			cwd: "/other/packages/web",
+			workspaceRoot: "/other",
+			mode: "act",
+		})
+	})
+
+	it("keeps the current session when a visible conversation cannot be loaded", async () => {
+		const task = {
+			taskId: "old-session",
+			messageStateHandler: { getClineMessages: () => [{ type: "say", say: "task", text: "Fix the build" }] },
+		}
+		const { coordinator, options } = makeCoordinator({ activeSession: makeActiveSession(), task })
+		options.loadInitialMessages.mockResolvedValueOnce([])
+
+		await coordinator.restartActiveSessionForProviderChange()
+
+		expect(options.sessions.replaceActiveSession).not.toHaveBeenCalled()
+		expect(options.messages.appendAndEmit).toHaveBeenCalledWith(
+			[expect.objectContaining({ say: "error", text: expect.stringContaining("conversation history") })],
+			expect.anything(),
+		)
+	})
+
+	it("allows a provider switch before the first message", async () => {
+		const task = { taskId: "old-session", messageStateHandler: { getClineMessages: () => [] } }
+		const { coordinator, options } = makeCoordinator({ activeSession: makeActiveSession(), task })
+		options.loadInitialMessages.mockResolvedValueOnce([])
+		await coordinator.restartActiveSessionForProviderChange()
+		expect(options.sessions.replaceActiveSession).toHaveBeenCalledOnce()
+	})
+
 	it("updates the task id and model from the replacement session", async () => {
 		const activeSession = makeActiveSession()
 		const task = { taskId: "old-session", api: { getModel: () => ({ id: "old-model" }) } }
 		const { coordinator, options } = makeCoordinator({ activeSession, task })
 		options.sessions.replaceActiveSession.mockResolvedValueOnce({
-			startResult: { sessionId: "new-session", manifest: { model: "actual-runtime-model" } },
+			startResult: {
+				sessionId: "new-session",
+				manifest: { model: "old-model" },
+				runtimeConfig: { modelId: "actual-runtime-model" },
+			},
 			sdkHost: {},
 		})
 

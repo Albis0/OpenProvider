@@ -525,8 +525,7 @@ export class Controller {
 			sessionConfigBuilder: this.sessionConfigBuilder,
 			getTask: () => this.task,
 			getWorkspaceRoot: () => this.getWorkspaceRoot(),
-			loadInitialMessages: async (sdkHost, sessionId) =>
-				(await this.sessionHistory.loadInitialMessages(sdkHost, sessionId)) ?? [],
+			loadInitialMessages: (sdkHost, sessionId) => this.sessionHistory.loadSdkMessages(sdkHost, sessionId),
 			buildStartSessionInput,
 			postStateToWebview: () => this.postStateToWebview(),
 			rebuilds: this.sessionRebuilds,
@@ -1119,7 +1118,9 @@ export class Controller {
 			return undefined
 		}
 		const providerId =
-			activeSession?.startResult?.manifest?.provider?.trim() || activeSession?.startConfig?.providerId?.trim()
+			activeSession?.startResult?.runtimeConfig?.providerId?.trim() ||
+			activeSession?.startResult?.manifest?.provider?.trim() ||
+			activeSession?.startConfig?.providerId?.trim()
 		return providerId && providerId !== "unknown" ? providerId : undefined
 	}
 
@@ -1128,7 +1129,10 @@ export class Controller {
 		if (sessionId && activeSession?.sessionId !== sessionId) {
 			return undefined
 		}
-		const modelId = activeSession?.startResult?.manifest?.model?.trim() || activeSession?.startConfig?.modelId?.trim()
+		const modelId =
+			activeSession?.startResult?.runtimeConfig?.modelId?.trim() ||
+			activeSession?.startResult?.manifest?.model?.trim() ||
+			activeSession?.startConfig?.modelId?.trim()
 		return modelId && modelId !== "unknown" ? modelId : undefined
 	}
 

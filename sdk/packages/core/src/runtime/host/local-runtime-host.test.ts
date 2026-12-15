@@ -3352,6 +3352,8 @@ describe("LocalRuntimeHost", () => {
 		);
 		const manifest = {
 			...createManifest(sessionId),
+			provider: "previous-provider",
+			model: "previous-model",
 			status: "completed" as const,
 			ended_at: "2026-01-01T00:03:00.000Z",
 			metadata: {
@@ -3437,12 +3439,20 @@ describe("LocalRuntimeHost", () => {
 			...createConfig({ sessionId }),
 			cwd: undefined,
 		};
-		await manager.startSession({
+		const resumed = await manager.startSession({
 			config: pathlessConfig,
 			interactive: true,
 			initialMessages,
 		});
 
+		expect(resumed.manifest.provider).toBe("previous-provider");
+		expect(resumed.manifest.model).toBe("previous-model");
+		expect(resumed.runtimeConfig).toEqual({
+			providerId: pathlessConfig.providerId,
+			modelId: pathlessConfig.modelId,
+			cwd: manifest.cwd,
+			workspaceRoot: manifest.workspace_root,
+		});
 		expect(createRootSessionWithArtifacts).not.toHaveBeenCalled();
 		expect(runtimeBuilder.build).toHaveBeenCalledWith(
 			expect.objectContaining({

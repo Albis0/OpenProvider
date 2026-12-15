@@ -57,6 +57,12 @@ describe("SdkSessionHistoryLoader", () => {
 		expect(result).toEqual([{ role: "user", content: "hello" }])
 	})
 
+	it("propagates active session read errors without substituting classic history", async () => {
+		const reader = { readMessages: vi.fn().mockRejectedValue(new Error("read failed")) } as unknown as SdkSessionHost
+		await expect(new SdkSessionHistoryLoader().loadSdkMessages(reader, "task-1")).rejects.toThrow("read failed")
+		expect(getSavedApiConversationHistory).not.toHaveBeenCalled()
+	})
+
 	it("falls back to classic API history when SDK reading fails", async () => {
 		const reader = {
 			readMessages: vi.fn().mockRejectedValue(new Error("boom")),

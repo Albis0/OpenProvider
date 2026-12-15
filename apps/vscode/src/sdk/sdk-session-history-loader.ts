@@ -3,18 +3,27 @@ import { sanitizeInitialMessagesForSessionStart } from "./initial-message-saniti
 import type { SdkInitialMessages, SdkSessionHost } from "./session-host"
 
 export class SdkSessionHistoryLoader {
+	// Rebuilding an active SDK task must not silently substitute an older classic transcript.
+	async loadSdkMessages(sessionHost: SdkSessionHost, taskId: string): Promise<SdkInitialMessages> {
+		const sdkMessages = await sessionHost.readMessages(taskId)
+		if (!sdkMessages.length) {
+			return sdkMessages
+		}
+		const sanitizedMessages = sanitizeInitialMessagesForSessionStart(sdkMessages)
+		if (sanitizedMessages !== sdkMessages) {
+			Logger.log(
+				`[SdkController] Sanitized legacy pairing in SDK-persisted history for task: ${taskId} (${sdkMessages.length} → ${sanitizedMessages.length} messages)`,
+			)
+		}
+		Logger.log(`[SdkController] Loaded ${sanitizedMessages.length} SDK-persisted messages for task: ${taskId}`)
+		return sanitizedMessages
+	}
+
 	async loadInitialMessages(sessionHost: SdkSessionHost, taskId: string): Promise<SdkInitialMessages | undefined> {
 		try {
-			const sdkMessages = await sessionHost.readMessages(taskId)
+			const sdkMessages = await this.loadSdkMessages(sessionHost, taskId)
 			if (sdkMessages.length > 0) {
-				const sanitizedMessages = sanitizeInitialMessagesForSessionStart(sdkMessages)
-				if (sanitizedMessages !== sdkMessages) {
-					Logger.log(
-						`[SdkController] Sanitized legacy pairing in SDK-persisted history for task: ${taskId} (${sdkMessages.length} → ${sanitizedMessages.length} messages)`,
-					)
-				}
-				Logger.log(`[SdkController] Loaded ${sanitizedMessages.length} SDK-persisted messages for task: ${taskId}`)
-				return sanitizedMessages
+				return sdkMessages
 			}
 		} catch (error) {
 			Logger.warn("[SdkController] Failed to read SDK-persisted messages:", error)

@@ -531,7 +531,10 @@ describe("SdkSessionLifecycle", () => {
 
 	it("updates the active session model for the next turn when supported", async () => {
 		const updateSessionModel = vi.fn().mockResolvedValue(undefined)
-		const sdkHost = makeSdkHost({ startResult: { sessionId: "session-123" }, updateSessionModel })
+		const sdkHost = makeSdkHost({
+			startResult: { sessionId: "session-123", runtimeConfig: { modelId: "old-model" } },
+			updateSessionModel,
+		})
 		mockCreateSessionHost.mockResolvedValueOnce(sdkHost)
 		const lifecycle = makeLifecycle()
 		// biome-ignore lint/suspicious/noExplicitAny: focused fake for lifecycle unit test
@@ -541,6 +544,7 @@ describe("SdkSessionLifecycle", () => {
 
 		expect(didUpdate).toBe(true)
 		expect(updateSessionModel).toHaveBeenCalledWith("session-123", "deepseek-v4-flash")
+		expect(lifecycle.getActiveSession()?.startResult?.runtimeConfig?.modelId).toBe("deepseek-v4-flash")
 	})
 
 	it("does not update active session model when no host capability is available", async () => {

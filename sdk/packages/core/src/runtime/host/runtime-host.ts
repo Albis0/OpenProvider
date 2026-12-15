@@ -197,6 +197,11 @@ export function splitCoreSessionConfig(config: ClineCoreStartConfig): {
 
 export interface StartSessionResult {
 	sessionId: string;
+	/** Effective settings at startup. A resumed manifest can describe an earlier provider. */
+	runtimeConfig?: Pick<
+		CoreSessionConfig,
+		"providerId" | "modelId" | "cwd" | "workspaceRoot"
+	>;
 	manifest: SessionManifest;
 	manifestPath: string;
 	messagesPath: string;

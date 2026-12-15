@@ -1,73 +1,84 @@
 <p align="center">
-  <img src="apps/vscode/assets/icons/icon.png" width="80" alt="OpenProvider" />
+  <img src="apps/vscode/assets/icons/icon.png" width="76" alt="" />
 </p>
 
 <h1 align="center">OpenProvider</h1>
 
 <p align="center">
-one agent. every provider. free.
+  A VS Code coding agent for free-tier APIs.<br />
+  <strong>When one provider hits a rate limit, continue the same task with another.</strong>
 </p>
 
-<div align="center">
-<table>
-<tbody>
-<td align="center">
-<a href="https://github.com/Albis0/OpenProvider" target="_blank"><strong>Repository</strong></a>
-</td>
-<td align="center">
-<a href="https://github.com/Albis0/OpenProvider/issues" target="_blank"><strong>Issues</strong></a>
-</td>
-</tbody>
-</table>
-</div>
+<p align="center">
+  <a href="#install-from-source">Install</a> ·
+  <a href="#set-up-your-providers">Choose providers</a> ·
+  <a href="#when-a-provider-hits-a-limit">Rate limits</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a> ·
+  <a href="https://github.com/Albis0/OpenProvider/issues">Issues</a>
+</p>
 
----
+<p align="center">
+  <img src="docs/fork/provider-switch.png" width="560" alt="Example chat notification showing a switch from Gemini to Groq with 90 seconds left until Gemini can be retried" />
+</p>
 
-## What this is
+Say you're fixing a failing test in `packages/web`. Gemini asks you to wait 90 seconds. With **Ask first**, you see the proposed Groq model before you approve the switch. Groq receives the conversation and picks up the task in `packages/web`. The countdown in chat tells you when to try Gemini again.
 
-OpenProvider is a fork of [Cline](https://github.com/cline/cline), a VS Code coding agent, focused on **free API providers**: NVIDIA Build, Groq, Cerebras, Gemini, and OpenRouter. It creates and edits files, runs terminal commands, uses the browser, and extends itself through MCP — all with your approval before anything changes in your workspace.
+OpenProvider can inspect and edit files, run commands, use a browser and call MCP tools. You control tool approvals in VS Code and connect directly with your own provider credentials.
 
-This fork removes the parts of Cline that depend on Cline's own hosted account, billing, and telemetry backend, since this project doesn't run that infrastructure.
+## Install from source
 
-## Why
+You'll need VS Code **1.106+** with the `code` command on your PATH, Node.js **22+**, [Bun 1.3.13](https://bun.com) and [Git LFS](https://git-lfs.com/).
 
-Most coding agents assume a single paid API in the background. OpenProvider is built around free-tier providers. In **Settings → Provider Priority**, you can choose whether to ask before switching providers, switch automatically, or stay on the active provider after a rate limit. Fallback prefers the model saved for the destination provider. **Ask first** shows the destination model before you approve, and the chat records it after a switch. The list marks the current provider and the next available backup for the active mode. Each provider gets one slot and shows whether OpenProvider found credentials for it. An empty fallback order stays empty across restarts. Use **Restore default order** to bring back the built-in list.
-
-Providers that hit a rate limit show a live countdown and local retry time in **Provider Priority**, including providers outside the fallback list. The chat also shows the active provider's countdown above **Retry**. Cooldowns survive window reloads in the same workspace. A successful turn clears that provider's cooldown. OpenProvider uses the provider's retry time when supplied and a two-minute cooldown otherwise. If all available backups are cooling down, the chat shows when the first backup can be retried. Once a backup is ready, **Retry with** switches to it and resumes the same task.
-
-The roadmap includes:
-
-- **Live quota visibility** — see how much of a provider's free quota is left, right in the sidebar.
-- **Same model, different provider** — a clear UI distinction between switching models and switching who's hosting the same model.
-
-## Getting started
-
-Not on the VS Code Marketplace yet. Build the extension and install it locally:
-
-```bash
-bun install
+```sh
+git clone https://github.com/Albis0/OpenProvider.git
+cd OpenProvider
+bun install --frozen-lockfile
 bun run build:sdk
-
 cd apps/vscode
 cp .env.example .env
-bun run protos
 bun run build:webview
-bun esbuild.mjs
+bun esbuild.mjs --production
 bunx vsce package --no-dependencies --out ../../openprovider.vsix
-
 code --install-extension ../../openprovider.vsix --force
 ```
 
-Reload the window, then click the OpenProvider icon in the activity bar — the chat opens in the secondary (right) side bar.
+Reload VS Code and select **OpenProvider** in the Activity Bar. Chat opens in the right sidebar.
 
-Pick **Bring my own API key** during onboarding and paste in your key. The supported free-tier providers include NVIDIA Build, Groq, Cerebras, Gemini, and OpenRouter. [NVIDIA Build](https://build.nvidia.com/) · [Groq](https://console.groq.com) · [Cerebras](https://cloud.cerebras.ai) · [Gemini](https://aistudio.google.com/apikey) · [OpenRouter](https://openrouter.ai/keys)
+<details>
+<summary>Prefer to run a development build?</summary>
 
-Requires VS Code 1.106 or newer.
+After copying `.env.example` to `.env`, run `bun run protos` from `apps/vscode`. Open the repository root in VS Code, select **Run Extension (production)** and press **F5**. See the [development guide](CONTRIBUTING.md) for Windows notes and build details.
 
-## Contributing
+</details>
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, and [`docs/fork/REPO-MAP.md`](docs/fork/REPO-MAP.md) for a map of the codebase: where providers are defined, what to touch to add one, and where the sidebar UI lives.
+## Set up your providers
 
-## License
+1. Choose **Bring my own API key** during setup. Add a key and select a model.
+2. Configure another provider to use as a backup. Save the model you want to use there.
+3. Open **Settings → Provider Priority**. Move your preferred backups to the top and check **Next available fallback** to see which one is ready.
 
-[Apache 2.0](./LICENSE). See [NOTICE](./NOTICE) — this project is derived from [Cline](https://github.com/cline/cline) (Apache-2.0) and has been modified.
+**Get API keys** · [Gemini](https://aistudio.google.com/apikey) · [Cerebras](https://cloud.cerebras.ai) · [Groq](https://console.groq.com) · [OpenRouter](https://openrouter.ai/keys) · [NVIDIA Build](https://build.nvidia.com/)
+
+Each provider sets its own quotas and pricing. Choose a free-tier model on each provider if you want to stay within free usage.
+
+## When a provider hits a limit
+
+| Provider Priority setting | What happens to your task |
+| --- | --- |
+| **Ask first** (default) | Review the proposed provider and model before sharing the conversation with it. |
+| **Switch automatically** | Resume on the first ready backup using its saved model when available. |
+| **Never switch** | Stay on the current provider and retry when you're ready. |
+
+OpenProvider skips providers without credentials and those still cooling down. It tries each provider at most once per turn. Clearing the list disables backups until you add one or select **Restore default order**.
+
+**All backups busy?** Chat shows the earliest retry time. Select **Retry with** when a backup becomes available. The countdown uses the provider's retry time or a two-minute fallback. It survives a window reload in the same workspace and clears after a successful turn.
+
+**History unavailable?** If the chat has a conversation and OpenProvider can't load it for a switch, the current session stays open and chat shows an error.
+
+## Project
+
+OpenProvider is a fork of [Cline](https://github.com/cline/cline) that runs independently of Cline's hosted account, billing and telemetry services. Development focuses on the [VS Code extension](apps/vscode/) and [shared SDK](sdk/packages/). The [repository map](docs/fork/REPO-MAP.md) covers provider definitions, request handling and the sidebar UI.
+
+Planned work includes showing remaining free quota in the sidebar and making it easier to find the same model across providers.
+
+Licensed under [Apache 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.

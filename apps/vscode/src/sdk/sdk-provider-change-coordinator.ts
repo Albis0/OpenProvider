@@ -13,7 +13,7 @@ import type { TaskProxy } from "./task-proxy"
 import type { VscodeSessionHost } from "./vscode-session-host"
 
 type StartInput = Parameters<VscodeSessionHost["start"]>[0]
-type InitialMessages = StartInput["initialMessages"]
+type InitialMessages = NonNullable<StartInput["initialMessages"]>
 type SessionConfig = Awaited<ReturnType<SdkSessionConfigBuilder["build"]>>
 
 export interface SdkProviderChangeCoordinatorOptions {
@@ -73,22 +73,43 @@ export class SdkProviderChangeCoordinator {
 			return
 		}
 
-		const { sdkHost: oldManager, sessionId: oldSessionId } = activeSession
-		const cwd = await this.options.getWorkspaceRoot()
+		const { sdkHost: oldManager, sessionId: oldSessionId, startResult: previous } = activeSession
+		const task = this.options.getTask()
 		const mode = this.getCurrentMode()
 
 		Logger.log(`[SdkController] Restarting session ${oldSessionId} for provider change`)
 
 		try {
-			const config = await this.options.sessionConfigBuilder.build({ cwd, mode })
+			const cwd =
+				previous?.runtimeConfig?.cwd?.trim() || previous?.manifest?.cwd?.trim() || (await this.options.getWorkspaceRoot())
+			const workspaceRoot = previous?.runtimeConfig?.workspaceRoot?.trim() || previous?.manifest?.workspace_root?.trim()
+			const config = await this.options.sessionConfigBuilder.build({
+				cwd,
+				mode,
+				...(workspaceRoot ? { workspaceRoot } : {}),
+			})
 			config.sessionId = oldSessionId
 
 			const initialMessages = await this.options.loadInitialMessages(oldManager, oldSessionId)
+			// The SDK also returns an empty array for an unreadable transcript.
+			if (
+				!initialMessages.length &&
+				task?.taskId === oldSessionId &&
+				task.messageStateHandler
+					.getClineMessages()
+					.some(
+						(message) =>
+							message.type === "say" &&
+							(message.say === "task" || message.say === "user_feedback" || message.say === "text"),
+					)
+			) {
+				throw new Error("Could not load the conversation history for this task")
+			}
 			const startInput = this.options.buildStartSessionInput(config, { cwd, mode })
 			const restartResult = await this.options.sessions.replaceActiveSession({
 				expectedSession: activeSession,
 				startInput,
-				...(initialMessages ? { initialMessages } : {}),
+				initialMessages,
 				disposeReason: "providerChange",
 			})
 			if (!restartResult) {
@@ -96,21 +117,25 @@ export class SdkProviderChangeCoordinator {
 			}
 
 			const { startResult } = restartResult
-			const task = this.options.getTask()
-			if (task?.taskId === oldSessionId) {
+			if (task?.taskId === oldSessionId && this.options.getTask() === task) {
 				if (task.taskId !== startResult.sessionId) {
 					Logger.warn(
 						`[SdkController] Provider restart returned a new session ID (${startResult.sessionId}); updating task proxy`,
 					)
 					task.taskId = startResult.sessionId
 				}
-				task.api = createTaskApiModelShim(startResult.manifest?.model || config.modelId)
+				task.api = createTaskApiModelShim(
+					startResult.runtimeConfig?.modelId || startResult.manifest?.model || config.modelId,
+				)
 			}
 
 			await this.options.postStateToWebview()
 			Logger.log(`[SdkController] Session restarted for provider change: ${oldSessionId} -> ${startResult.sessionId}`)
 		} catch (error) {
 			Logger.error("[SdkController] Failed to restart session for provider change:", error)
+			if (this.options.getTask() !== task) {
+				return
+			}
 			this.options.messages.appendAndEmit(
 				[
 					{

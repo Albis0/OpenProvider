@@ -123,6 +123,10 @@ export class SdkSessionLifecycle {
 		}
 
 		await activeSession.sdkHost.updateSessionModel(activeSession.sessionId, modelId)
+		const startResult = activeSession.startResult
+		if (startResult?.runtimeConfig) {
+			activeSession.startResult = { ...startResult, runtimeConfig: { ...startResult.runtimeConfig, modelId } }
+		}
 		return true
 	}
 
