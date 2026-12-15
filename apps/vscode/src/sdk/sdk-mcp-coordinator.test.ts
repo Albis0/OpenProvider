@@ -76,6 +76,28 @@ describe("SdkMcpCoordinator", () => {
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
 	})
 
+	it("reloads tools in the existing task directory for older sessions", async () => {
+		const activeSession = {
+			...makeActiveSession(),
+			startResult: { sessionId: "old-session", manifest: { cwd: "/repo/api", workspace_root: "/repo" } },
+		}
+		const { coordinator, options } = makeCoordinator({ activeSession })
+		await coordinator.restartSessionForMcpTools()
+		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/repo/api", workspaceRoot: "/repo", mode: "act" })
+		expect(options.getWorkspaceRoot).not.toHaveBeenCalled()
+	})
+
+	it("keeps the session when MCP refresh cannot recover its conversation", async () => {
+		const { coordinator, options } = makeCoordinator({ activeSession: makeActiveSession() })
+		options.loadInitialMessages.mockResolvedValueOnce([])
+		await coordinator.restartSessionForMcpTools()
+		expect(options.sessions.replaceActiveSession).not.toHaveBeenCalled()
+		expect(options.messages.appendAndEmit).toHaveBeenCalledWith(
+			[expect.objectContaining({ text: expect.stringContaining("conversation history") })],
+			expect.anything(),
+		)
+	})
+
 	it("emits an error message when restart fails", async () => {
 		const activeSession = makeActiveSession()
 		const { coordinator, options } = makeCoordinator({ activeSession })
@@ -99,6 +121,7 @@ describe("SdkMcpCoordinator", () => {
 
 function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 	const activeSession = input.activeSession
+	const task = { taskId: "old-session", messageStateHandler: { getClineMessages: () => [{ type: "say", say: "task" }] } }
 	const config = {
 		providerId: "anthropic",
 		modelId: "claude",
@@ -122,6 +145,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		sessionConfigBuilder: {
 			build: vi.fn().mockResolvedValue(config),
 		},
+		getTask: () => task,
 		getWorkspaceRoot: vi.fn().mockResolvedValue("/workspace"),
 		loadInitialMessages: vi.fn().mockResolvedValue([{ role: "user", content: "hello" }]),
 		buildStartSessionInput: vi.fn(() => ({ prompt: "start" })),

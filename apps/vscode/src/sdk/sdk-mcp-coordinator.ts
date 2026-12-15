@@ -3,24 +3,14 @@ import type { Mode } from "@shared/storage/types"
 import type { StateManager } from "@/core/storage/StateManager"
 import { Logger } from "@/shared/services/Logger"
 import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
-import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
+import { prepareSessionRebuild, type SessionRebuildOptions } from "./sdk-session-rebuild"
 import type { SdkSessionRebuildScheduler } from "./sdk-session-rebuild-scheduler"
-import type { SdkSessionHost } from "./session-host"
-import type { VscodeSessionHost } from "./vscode-session-host"
 
-type StartInput = Parameters<VscodeSessionHost["start"]>[0]
-type InitialMessages = StartInput["initialMessages"]
-type SessionConfig = Awaited<ReturnType<SdkSessionConfigBuilder["build"]>>
-
-export interface SdkMcpCoordinatorOptions {
+export interface SdkMcpCoordinatorOptions extends SessionRebuildOptions {
 	stateManager: StateManager
 	sessions: SdkSessionLifecycle
 	messages: SdkMessageCoordinator
-	sessionConfigBuilder: SdkSessionConfigBuilder
-	getWorkspaceRoot: () => Promise<string>
-	loadInitialMessages: (sdkHost: SdkSessionHost, sessionId: string) => Promise<unknown[] | undefined>
-	buildStartSessionInput: (config: SessionConfig, input: { cwd: string; mode: Mode }) => StartInput
 	postStateToWebview: () => Promise<void>
 	rebuilds: Pick<SdkSessionRebuildScheduler, "request">
 }
@@ -46,7 +36,8 @@ export class SdkMcpCoordinator {
 			return
 		}
 
-		const { sdkHost: oldManager, sessionId: oldSessionId } = activeSession
+		const oldSessionId = activeSession.sessionId
+		const task = this.options.getTask()
 
 		Logger.log(`[SdkController] Restarting session ${oldSessionId} for MCP tool changes`)
 
@@ -59,18 +50,14 @@ export class SdkMcpCoordinator {
 		})
 
 		try {
-			const cwd = await this.options.getWorkspaceRoot()
 			const modeValue = this.options.stateManager.getGlobalSettingsKey("mode")
 			const mode: Mode = modeValue === "plan" || modeValue === "act" ? modeValue : "act"
-			const config = await this.options.sessionConfigBuilder.build({ cwd, mode })
-			config.sessionId = oldSessionId
-
-			const initialMessages = await this.options.loadInitialMessages(oldManager, oldSessionId)
+			const { config, cwd, initialMessages } = await prepareSessionRebuild(this.options, activeSession, mode)
 			const startInput = this.options.buildStartSessionInput(config, { cwd, mode })
 			const restartResult = await this.options.sessions.replaceActiveSession({
 				expectedSession: activeSession,
 				startInput,
-				initialMessages: initialMessages as InitialMessages,
+				initialMessages,
 				disposeReason: "mcpToolRestart",
 			})
 			if (!restartResult) {
@@ -95,6 +82,9 @@ export class SdkMcpCoordinator {
 			Logger.log(`[SdkController] Session restarted for MCP tools: ${oldSessionId} -> ${startResult.sessionId}`)
 		} catch (error) {
 			Logger.error("[SdkController] Failed to restart session for MCP tools:", error)
+			if (this.options.getTask() !== task) {
+				return
+			}
 
 			const errorMessage: ClineMessage = {
 				ts: Date.now(),

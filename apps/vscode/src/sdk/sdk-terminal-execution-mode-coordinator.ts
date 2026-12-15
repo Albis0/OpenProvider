@@ -3,25 +3,15 @@ import type { Mode } from "@shared/storage/types"
 import type { StateManager } from "@/core/storage/StateManager"
 import { Logger } from "@/shared/services/Logger"
 import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
-import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
+import { prepareSessionRebuild, type SessionRebuildOptions } from "./sdk-session-rebuild"
 import type { SdkSessionRebuildScheduler } from "./sdk-session-rebuild-scheduler"
-import type { SdkSessionHost } from "./session-host"
-import type { VscodeSessionHost } from "./vscode-session-host"
 import { getEffectiveTerminalExecutionMode, type VscodeTerminalExecutionMode } from "./vscode-terminal-execution-mode"
 
-type StartInput = Parameters<VscodeSessionHost["start"]>[0]
-type InitialMessages = StartInput["initialMessages"]
-type SessionConfig = Awaited<ReturnType<SdkSessionConfigBuilder["build"]>>
-
-export interface SdkTerminalExecutionModeCoordinatorOptions {
+export interface SdkTerminalExecutionModeCoordinatorOptions extends SessionRebuildOptions {
 	stateManager: StateManager
 	sessions: SdkSessionLifecycle
 	messages: SdkMessageCoordinator
-	sessionConfigBuilder: SdkSessionConfigBuilder
-	getWorkspaceRoot: () => Promise<string>
-	loadInitialMessages: (sdkHost: SdkSessionHost, sessionId: string) => Promise<unknown[] | undefined>
-	buildStartSessionInput: (config: SessionConfig, input: { cwd: string; mode: Mode }) => StartInput
 	postStateToWebview: () => Promise<void>
 	rebuilds: Pick<SdkSessionRebuildScheduler, "request">
 }
@@ -58,7 +48,8 @@ export class SdkTerminalExecutionModeCoordinator {
 			return
 		}
 
-		const { sdkHost: oldManager, sessionId: oldSessionId } = activeSession
+		const oldSessionId = activeSession.sessionId
+		const task = this.options.getTask()
 		const requestedTerminalMode = this.options.stateManager.getGlobalStateKey("vscodeTerminalExecutionMode")
 		const terminalMode = getEffectiveTerminalExecutionMode(requestedTerminalMode)
 
@@ -70,13 +61,9 @@ export class SdkTerminalExecutionModeCoordinator {
 		})
 
 		try {
-			const cwd = await this.options.getWorkspaceRoot()
 			const modeValue = this.options.stateManager.getGlobalSettingsKey("mode")
 			const mode: Mode = modeValue === "plan" || modeValue === "act" ? modeValue : "act"
-			const config = await this.options.sessionConfigBuilder.build({ cwd, mode })
-			config.sessionId = oldSessionId
-
-			const initialMessages = await this.options.loadInitialMessages(oldManager, oldSessionId)
+			const { config, cwd, initialMessages } = await prepareSessionRebuild(this.options, activeSession, mode)
 			const startInput = this.options.buildStartSessionInput(config, { cwd, mode })
 
 			// Rebuilds may preserve the session ID, so identity is the only reliable
@@ -97,7 +84,7 @@ export class SdkTerminalExecutionModeCoordinator {
 			const restartResult = await this.options.sessions.replaceActiveSession({
 				expectedSession: activeSession,
 				startInput,
-				initialMessages: initialMessages as InitialMessages,
+				initialMessages,
 				disposeReason: "terminalExecutionModeChange",
 			})
 			if (!restartResult) {
@@ -122,6 +109,9 @@ export class SdkTerminalExecutionModeCoordinator {
 			)
 		} catch (error) {
 			Logger.error("[SdkController] Failed to restart session for terminal execution mode:", error)
+			if (this.options.getTask() !== task) {
+				return
+			}
 
 			const errorMessage: ClineMessage = {
 				ts: Date.now(),

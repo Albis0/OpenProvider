@@ -90,6 +90,40 @@ describe("SdkModeCoordinator", () => {
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
 	})
 
+	it("keeps the nested working directory when switching from plan to act", async () => {
+		const activeSession = {
+			...makeActiveSession(),
+			startResult: { sessionId: "old-session", runtimeConfig: { cwd: "/repo/web", workspaceRoot: "/repo" } },
+		}
+		const { coordinator, options } = makeCoordinator({ activeSession, mode: "plan" })
+		await coordinator.rebuildSessionForMode("act")
+		expect(options.getWorkspaceRoot).not.toHaveBeenCalled()
+		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/repo/web", workspaceRoot: "/repo", mode: "act" })
+	})
+
+	it("stays in plan when the SDK returns no history for a visible conversation", async () => {
+		const task = makeTask("old-session", [{ type: "say", say: "text", text: "Proposed plan" }])
+		const { coordinator, options, state } = makeCoordinator({ activeSession: makeActiveSession(), task, mode: "plan" })
+		options.loadInitialMessages.mockResolvedValueOnce([])
+		await coordinator.rebuildSessionForMode("act", { autoContinue: true })
+		expect(state.mode).toBe("plan")
+		expect(options.sessions.replaceActiveSession).not.toHaveBeenCalled()
+		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
+	})
+
+	it("does not send a continuation into another task opened during mention resolution", async () => {
+		const task = makeTask("old-session")
+		const { coordinator, options } = makeCoordinator({ activeSession: makeActiveSession(), task })
+		const otherTask = makeTask("other-session")
+		options.resolveContextMentions.mockImplementationOnce(async () => {
+			options.getTask.mockReturnValue(otherTask)
+			return "resolved"
+		})
+		await coordinator.rebuildSessionForMode("act", { autoContinue: true, userContinuationPrompt: "fix @app" })
+		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
+		expect(options.messages.appendAndEmit).not.toHaveBeenCalled()
+	})
+
 	it("auto-continues a plan -> act toggle when the agent is idle after presenting its plan", async () => {
 		const activeSession = makeActiveSession()
 		const task = makeTask("old-session")
@@ -454,6 +488,19 @@ describe("SdkModeCoordinator", () => {
 		expect(options.sessions.replaceActiveSession).not.toHaveBeenCalled()
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
 		expect(state.mode).toBe("plan")
+	})
+
+	it("leaves the new session alone when the user changes tasks during cancellation", async () => {
+		const activeSession = makeActiveSession({ isRunning: true })
+		const { coordinator, options } = makeCoordinator({ activeSession, task: makeTask("old-session") })
+		activeSession.sdkHost.abort.mockImplementationOnce(async () => {
+			options.sessions.getActiveSession.mockReturnValue(makeActiveSession({ isRunning: true }))
+			options.getTask.mockReturnValue(makeTask("other-session"))
+		})
+		await coordinator.rebuildSessionForMode("act")
+		expect(options.sessions.setRunning).not.toHaveBeenCalled()
+		expect(options.messages.finalizeMessagesForSave).not.toHaveBeenCalled()
+		expect(options.sessions.replaceActiveSession).not.toHaveBeenCalled()
 	})
 
 	it("cancels and finalizes a running turn before rebuilding for mode change", async () => {

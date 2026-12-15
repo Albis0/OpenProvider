@@ -7,16 +7,10 @@ import type { StateManager } from "@/core/storage/StateManager"
 import { Logger } from "@/shared/services/Logger"
 import type { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
 import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
-import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import { isAbortError, type SdkSessionLifecycle } from "./sdk-session-lifecycle"
+import { prepareSessionRebuild, type SessionRebuildOptions } from "./sdk-session-rebuild"
 import type { SdkSessionRebuildScheduler } from "./sdk-session-rebuild-scheduler"
 import type { SdkSessionHost } from "./session-host"
-import type { TaskProxy } from "./task-proxy"
-import type { VscodeSessionHost } from "./vscode-session-host"
-
-type StartInput = Parameters<VscodeSessionHost["start"]>[0]
-type InitialMessages = StartInput["initialMessages"]
-type SessionConfig = Awaited<ReturnType<SdkSessionConfigBuilder["build"]>>
 
 function usesClineAccountAuth(providerId: string): boolean {
 	return getProviderAuthStorageId(providerId) === "cline"
@@ -24,16 +18,11 @@ function usesClineAccountAuth(providerId: string): boolean {
 
 export const ACT_MODE_CONTINUATION_PROMPT = "The user approved switching to act mode. Continue with the approved plan now."
 
-export interface SdkModeCoordinatorOptions {
+export interface SdkModeCoordinatorOptions extends SessionRebuildOptions {
 	stateManager: StateManager
 	sessions: SdkSessionLifecycle
 	interactions: SdkInteractionCoordinator
 	messages: SdkMessageCoordinator
-	sessionConfigBuilder: SdkSessionConfigBuilder
-	getTask: () => TaskProxy | undefined
-	getWorkspaceRoot: () => Promise<string>
-	loadInitialMessages: (sdkHost: SdkSessionHost, sessionId: string) => Promise<unknown[]>
-	buildStartSessionInput: (config: SessionConfig, input: { cwd: string; mode: Mode }) => StartInput
 	emitClineAuthError: () => void
 	resetMessageTranslator: () => void
 	postStateToWebview: () => Promise<void>
@@ -238,28 +227,32 @@ export class SdkModeCoordinator {
 		}
 
 		const { sdkHost: oldManager, sessionId: oldSessionId } = activeSession
+		const task = this.options.getTask()
 		const wasRunning = activeSession.isRunning
 
 		Logger.log(`[SdkController] Rebuilding session ${oldSessionId} for mode change -> ${newMode} (wasRunning=${wasRunning})`)
 
 		if (wasRunning) {
 			await this.cancelRunningTurnForModeChange(oldManager, oldSessionId)
+			if (this.options.sessions.getActiveSession() !== activeSession || this.options.getTask() !== task) {
+				return false
+			}
+			this.options.sessions.setRunning(false)
+			if (task?.messageStateHandler) {
+				const current = task.messageStateHandler.getClineMessages()
+				const finalized = this.options.messages.finalizeMessagesForSave(current)
+				this.options.messages.appendMessages(finalized)
+			}
 		}
 
 		let autoContinueStarted = false
 		let continuationSent = false
 		let sessionReplaced = false
 		try {
-			const initialMessages = await this.options.loadInitialMessages(oldManager, oldSessionId)
-			const cwd = await this.options.getWorkspaceRoot()
-			const config = await this.options.sessionConfigBuilder.build({
-				cwd,
-				mode: newMode,
-			})
+			const { config, cwd, initialMessages } = await prepareSessionRebuild(this.options, activeSession, newMode)
 			Logger.log(
 				`[SdkController] Mode rebuild config: mode=${newMode}, provider=${config.providerId}, model=${config.modelId}, hasApiKey=${!!config.apiKey}`,
 			)
-			config.sessionId = oldSessionId
 
 			if (usesClineAccountAuth(config.providerId) && !config.apiKey) {
 				Logger.warn(
@@ -280,7 +273,7 @@ export class SdkModeCoordinator {
 			const rebuildResult = await this.options.sessions.replaceActiveSession({
 				expectedSession: activeSession,
 				startInput,
-				initialMessages: initialMessages as InitialMessages,
+				initialMessages,
 				disposeReason: "modeChange",
 			})
 			if (!rebuildResult) {
@@ -289,7 +282,9 @@ export class SdkModeCoordinator {
 
 			sessionReplaced = true
 			const { sdkHost, startResult } = rebuildResult
-			const task = this.options.getTask()
+			if (this.options.getTask() !== task) {
+				return false
+			}
 			if (task && task.taskId !== startResult.sessionId) {
 				Logger.warn(
 					`[SdkController] Mode rebuild returned a new session ID (${startResult.sessionId}); updating task proxy`,
@@ -318,6 +313,9 @@ export class SdkModeCoordinator {
 				// Resolve mentions before echoing so a resolution failure cannot
 				// leave an echoed-but-never-sent user message in the transcript.
 				const prompt = userPrompt ? await this.options.resolveContextMentions(userPrompt) : ACT_MODE_CONTINUATION_PROMPT
+				if (this.options.getTask() !== task) {
+					return false
+				}
 				if (userPrompt || userImages?.length || userFiles?.length) {
 					const userMessage: ClineMessage = {
 						ts: Date.now(),
@@ -344,6 +342,9 @@ export class SdkModeCoordinator {
 			Logger.log(`[SdkController] Session rebuilt for mode ${newMode}: ${oldSessionId} -> ${startResult.sessionId}`)
 		} catch (error) {
 			Logger.error("[SdkController] Failed to rebuild session for mode change:", error)
+			if (this.options.getTask() !== task) {
+				return continuationSent
+			}
 			if (!sessionReplaced) {
 				// The old session is still the active one and still has the old
 				// mode's tools; leaving the setting flipped would show a toggle
@@ -391,15 +392,5 @@ export class SdkModeCoordinator {
 				Logger.error("[SdkController] Failed to abort old session during mode change:", error)
 			}
 		}
-		this.options.sessions.setRunning(false)
-
-		const task = this.options.getTask()
-		if (!task?.messageStateHandler) {
-			return
-		}
-
-		const current = task.messageStateHandler.getClineMessages()
-		const finalized = this.options.messages.finalizeMessagesForSave(current)
-		this.options.messages.appendMessages(finalized)
 	}
 }

@@ -87,6 +87,32 @@ describe("SdkTerminalExecutionModeCoordinator", () => {
 		expect(options.rebuilds.request).toHaveBeenCalledWith("terminalExecutionMode", expect.any(Function))
 	})
 
+	it("keeps the live working directory when changing terminal tools", async () => {
+		const activeSession = {
+			...makeActiveSession(),
+			startResult: { runtimeConfig: { cwd: "/repo/packages/web", workspaceRoot: "/repo" } },
+		}
+		const { coordinator, options } = makeCoordinator({ activeSession })
+		await coordinator.restartSessionForTerminalExecutionMode()
+		expect(options.getWorkspaceRoot).not.toHaveBeenCalled()
+		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({
+			cwd: "/repo/packages/web",
+			workspaceRoot: "/repo",
+			mode: "act",
+		})
+	})
+
+	it("does not replace a visible conversation with empty terminal session history", async () => {
+		const { coordinator, options } = makeCoordinator({ activeSession: makeActiveSession() })
+		options.loadInitialMessages.mockResolvedValueOnce([])
+		await coordinator.restartSessionForTerminalExecutionMode()
+		expect(options.sessions.replaceActiveSession).not.toHaveBeenCalled()
+		expect(options.messages.appendAndEmit).toHaveBeenCalledWith(
+			[expect.objectContaining({ text: expect.stringContaining("conversation history") })],
+			expect.anything(),
+		)
+	})
+
 	it("rebuilds the active session with preserved messages", async () => {
 		const activeSession = makeActiveSession()
 		const { coordinator, options } = makeCoordinator({ activeSession, mode: "plan", terminalMode: "vscodeTerminal" })
@@ -115,6 +141,10 @@ describe("SdkTerminalExecutionModeCoordinator", () => {
 
 function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 	const activeSession = input.activeSession
+	const task = {
+		taskId: "old-session",
+		messageStateHandler: { getClineMessages: () => [{ type: "say", say: "user_feedback" }] },
+	}
 	let initialRebuildScheduled = false
 	const config = {
 		providerId: "anthropic",
@@ -140,6 +170,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		sessionConfigBuilder: {
 			build: vi.fn().mockResolvedValue(config),
 		},
+		getTask: () => task,
 		getWorkspaceRoot: vi.fn().mockResolvedValue("/workspace"),
 		loadInitialMessages: vi.fn().mockResolvedValue([{ role: "user", content: "hello" }]),
 		buildStartSessionInput: vi.fn(() => ({ prompt: "start" })),

@@ -5,26 +5,14 @@ import type { StateManager } from "@/core/storage/StateManager"
 import { toLegacyApiProvider } from "@/shared/model-catalog/provider-helpers"
 import { Logger } from "@/shared/services/Logger"
 import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
-import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
+import { prepareSessionRebuild, type SessionRebuildOptions } from "./sdk-session-rebuild"
 import type { SdkSessionRebuildScheduler } from "./sdk-session-rebuild-scheduler"
-import type { SdkSessionHost } from "./session-host"
-import type { TaskProxy } from "./task-proxy"
-import type { VscodeSessionHost } from "./vscode-session-host"
 
-type StartInput = Parameters<VscodeSessionHost["start"]>[0]
-type InitialMessages = NonNullable<StartInput["initialMessages"]>
-type SessionConfig = Awaited<ReturnType<SdkSessionConfigBuilder["build"]>>
-
-export interface SdkProviderChangeCoordinatorOptions {
+export interface SdkProviderChangeCoordinatorOptions extends SessionRebuildOptions {
 	stateManager: StateManager
 	sessions: SdkSessionLifecycle
 	messages: SdkMessageCoordinator
-	sessionConfigBuilder: SdkSessionConfigBuilder
-	getTask: () => TaskProxy | undefined
-	getWorkspaceRoot: () => Promise<string>
-	loadInitialMessages: (sdkHost: SdkSessionHost, sessionId: string) => Promise<InitialMessages>
-	buildStartSessionInput: (config: SessionConfig, input: { cwd: string; mode: Mode }) => StartInput
 	postStateToWebview: () => Promise<void>
 	rebuilds: Pick<SdkSessionRebuildScheduler, "request">
 }
@@ -73,38 +61,14 @@ export class SdkProviderChangeCoordinator {
 			return
 		}
 
-		const { sdkHost: oldManager, sessionId: oldSessionId, startResult: previous } = activeSession
+		const oldSessionId = activeSession.sessionId
 		const task = this.options.getTask()
 		const mode = this.getCurrentMode()
 
 		Logger.log(`[SdkController] Restarting session ${oldSessionId} for provider change`)
 
 		try {
-			const cwd =
-				previous?.runtimeConfig?.cwd?.trim() || previous?.manifest?.cwd?.trim() || (await this.options.getWorkspaceRoot())
-			const workspaceRoot = previous?.runtimeConfig?.workspaceRoot?.trim() || previous?.manifest?.workspace_root?.trim()
-			const config = await this.options.sessionConfigBuilder.build({
-				cwd,
-				mode,
-				...(workspaceRoot ? { workspaceRoot } : {}),
-			})
-			config.sessionId = oldSessionId
-
-			const initialMessages = await this.options.loadInitialMessages(oldManager, oldSessionId)
-			// The SDK also returns an empty array for an unreadable transcript.
-			if (
-				!initialMessages.length &&
-				task?.taskId === oldSessionId &&
-				task.messageStateHandler
-					.getClineMessages()
-					.some(
-						(message) =>
-							message.type === "say" &&
-							(message.say === "task" || message.say === "user_feedback" || message.say === "text"),
-					)
-			) {
-				throw new Error("Could not load the conversation history for this task")
-			}
+			const { config, cwd, initialMessages } = await prepareSessionRebuild(this.options, activeSession, mode)
 			const startInput = this.options.buildStartSessionInput(config, { cwd, mode })
 			const restartResult = await this.options.sessions.replaceActiveSession({
 				expectedSession: activeSession,

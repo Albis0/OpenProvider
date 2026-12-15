@@ -469,23 +469,25 @@ export class Controller {
 			// never overlap live-session ids.
 			getMinter: () => this.messageTranslatorState.getMinter(),
 		})
-		this.mode = new SdkModeCoordinator({
+		const rebuildOptions = {
 			stateManager: this.stateManager,
 			sessions: this.sessions,
-			interactions: this.interactions,
 			messages: this.messages,
 			sessionConfigBuilder: this.sessionConfigBuilder,
 			getTask: () => this.task,
 			getWorkspaceRoot: () => this.getWorkspaceRoot(),
-			loadInitialMessages: async (sdkHost, sessionId) =>
-				(await this.sessionHistory.loadInitialMessages(sdkHost, sessionId)) ?? [],
+			loadInitialMessages: this.sessionHistory.loadSdkMessages.bind(this.sessionHistory),
 			buildStartSessionInput,
+			postStateToWebview: () => this.postStateToWebview(),
+			rebuilds: this.sessionRebuilds,
+		}
+		this.mode = new SdkModeCoordinator({
+			...rebuildOptions,
+			interactions: this.interactions,
 			emitClineAuthError: () => this.emitClineAuthErrorWithTelemetry(),
 			resetMessageTranslator: () => this.resetMessageTranslatorAndFence(),
-			postStateToWebview: () => this.postStateToWebview(),
 			getTurnPhase: () => this.turnStateTracker.currentPhase,
 			resolveContextMentions: (text) => this.resolveContextMentions(text),
-			rebuilds: this.sessionRebuilds,
 			onAutoContinueStarting: () => {
 				this.turnStateTracker.set("streaming")
 				this.messageTranslatorState.clearTurnOutcome()
@@ -494,42 +496,9 @@ export class Controller {
 				this.turnStateTracker.set("error")
 			},
 		})
-		this.mcpTools = new SdkMcpCoordinator({
-			stateManager: this.stateManager,
-			sessions: this.sessions,
-			messages: this.messages,
-			sessionConfigBuilder: this.sessionConfigBuilder,
-			getWorkspaceRoot: () => this.getWorkspaceRoot(),
-			loadInitialMessages: async (sdkHost, sessionId) =>
-				(await this.sessionHistory.loadInitialMessages(sdkHost, sessionId)) ?? [],
-			buildStartSessionInput,
-			postStateToWebview: () => this.postStateToWebview(),
-			rebuilds: this.sessionRebuilds,
-		})
-		this.terminalExecutionMode = new SdkTerminalExecutionModeCoordinator({
-			stateManager: this.stateManager,
-			sessions: this.sessions,
-			messages: this.messages,
-			sessionConfigBuilder: this.sessionConfigBuilder,
-			getWorkspaceRoot: () => this.getWorkspaceRoot(),
-			loadInitialMessages: async (sdkHost, sessionId) =>
-				(await this.sessionHistory.loadInitialMessages(sdkHost, sessionId)) ?? [],
-			buildStartSessionInput,
-			postStateToWebview: () => this.postStateToWebview(),
-			rebuilds: this.sessionRebuilds,
-		})
-		this.providerChanges = new SdkProviderChangeCoordinator({
-			stateManager: this.stateManager,
-			sessions: this.sessions,
-			messages: this.messages,
-			sessionConfigBuilder: this.sessionConfigBuilder,
-			getTask: () => this.task,
-			getWorkspaceRoot: () => this.getWorkspaceRoot(),
-			loadInitialMessages: (sdkHost, sessionId) => this.sessionHistory.loadSdkMessages(sdkHost, sessionId),
-			buildStartSessionInput,
-			postStateToWebview: () => this.postStateToWebview(),
-			rebuilds: this.sessionRebuilds,
-		})
+		this.mcpTools = new SdkMcpCoordinator(rebuildOptions)
+		this.terminalExecutionMode = new SdkTerminalExecutionModeCoordinator(rebuildOptions)
+		this.providerChanges = new SdkProviderChangeCoordinator(rebuildOptions)
 		this.failover = new SdkFailoverCoordinator({
 			getFailoverMode: () => this.stateManager.getGlobalSettingsKey("providerFailoverMode") ?? "ask",
 			getFailoverOrder: () => this.stateManager.getGlobalSettingsKey("providerFailoverOrder"),
