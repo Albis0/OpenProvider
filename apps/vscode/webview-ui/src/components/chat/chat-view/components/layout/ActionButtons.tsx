@@ -59,7 +59,7 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 	// message) changes on every new ask, making it the reliable signal that a fresh decision is
 	// due even when the config object is identical. Folding the config's button text in also
 	// covers a same-anchor transition between different button sets.
-	const askIdentity = `${turnState?.anchorTs ?? lastMessage?.ts ?? ""}:${buttonConfig.primaryText ?? ""}:${buttonConfig.secondaryText ?? ""}`
+	const askIdentity = `${turnState?.phase === "error" ? turnState.seq : ""}:${turnState?.anchorTs ?? lastMessage?.ts ?? ""}:${buttonConfig.primaryText ?? ""}:${buttonConfig.secondaryText ?? ""}`
 
 	// The buttons are "processing" only while the user's click is being handled for the current
 	// ask. Because the latch is keyed on the ask identity, a new ask (even one reusing the same
@@ -152,12 +152,12 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 	return (
 		<div className="flex flex-col gap-1 px-3.5" style={{ opacity }}>
 			{provider && retryAt !== undefined && (
-				<ProviderCooldown label={`${provider} is rate limited`} now={now} retryAt={retryAt} />
+				<ProviderCooldown label={`${provider} is rate limited`} now={now} retryAt={retryAt} showRetryTime />
 			)}
 			{recovery && (
 				<ProviderRecoveryAction
 					disabled={!canInteract}
-					key={recovery.turnSeq}
+					key={`${recovery.taskId}:${recovery.turnSeq}`}
 					onRetry={(providerId) =>
 						runAction(() =>
 							TaskServiceClient.retryWithProvider(

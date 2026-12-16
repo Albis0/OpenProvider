@@ -10,23 +10,23 @@ export function normalizeFailoverOrder(order: readonly string[]): ApiProvider[] 
 	return [...new Set(order.map(toLegacyApiProvider))]
 }
 
-/** Prefer the first ready provider in the order, or forecast the first cooldown to expire. */
-export function getNextFallback(
+export interface FallbackOption {
+	provider: ApiProvider
+	retryAt?: number
+}
+
+/** Ready backups keep priority order. Waiting backups follow in order of availability, with priority breaking ties. */
+export function getFallbackSchedule(
 	providers: readonly ApiProvider[],
 	getRetryAt: (provider: ApiProvider) => number | undefined,
 	now: number,
-): { provider: ApiProvider; retryAt?: number } | undefined {
-	let earliest: { provider: ApiProvider; retryAt: number } | undefined
-	for (const provider of providers) {
-		const retryAt = getRetryAt(provider)
-		if (retryAt === undefined || retryAt <= now) {
-			return { provider }
-		}
-		if (!earliest || retryAt < earliest.retryAt) {
-			earliest = { provider, retryAt }
-		}
-	}
-	return earliest
+): FallbackOption[] {
+	return providers
+		.map((provider): FallbackOption => {
+			const retryAt = getRetryAt(provider)
+			return retryAt !== undefined && retryAt > now ? { provider, retryAt } : { provider }
+		})
+		.sort((a, b) => (a.retryAt ?? 0) - (b.retryAt ?? 0))
 }
 
 export function formatCooldownDuration(remainingMs: number): string {

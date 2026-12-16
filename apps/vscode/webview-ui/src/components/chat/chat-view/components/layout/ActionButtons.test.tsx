@@ -1,5 +1,5 @@
 import type { ClineMessage, ExtensionState, TurnState } from "@shared/ExtensionMessage"
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { describe, expect, it, vi } from "vitest"
 import type { ChatState, MessageHandlers } from "../../types/chatTypes"
@@ -66,6 +66,7 @@ describe("ActionButtons", () => {
 			}
 			const { rerender } = render(<ActionButtons {...props} mode="act" />)
 			expect(screen.getByText("nvidia is rate limited · cooldown ends in 2s")).toBeInTheDocument()
+			expect(screen.getByText(/^Retry after /)).toBeVisible()
 			expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled()
 
 			act(() => vi.advanceTimersByTime(2000))
@@ -134,6 +135,69 @@ describe("ActionButtons", () => {
 			mockTurnState.mockReturnValue({ phase: "error", anchorTs: 3, seq: 8 })
 			rerender(<ActionButtons {...props} />)
 			expect(screen.queryByRole("button", { name: /Retry with/ })).not.toBeInTheDocument()
+		} finally {
+			retryWithProvider.mockReset()
+			mockCooldownState.mockReset()
+			mockTurnState.mockReset()
+			vi.useRealTimers()
+		}
+	})
+
+	it("shows all backup deadlines in local time and unlocks each provider at its exact deadline", async () => {
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+		try {
+			const start = Date.now()
+			const local = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" })
+			mockTurnState.mockReturnValue({ phase: "error", anchorTs: 2, seq: 9 })
+			mockCooldownState.mockReturnValue({
+				providerRecovery: { taskId: "task-1", turnSeq: 9, providers: ["gemini", "cerebras", "groq"] },
+				providerRetryAt: { gemini: start + 5000, cerebras: start + 1750, groq: start + 250 },
+			})
+			const task: ClineMessage = { ts: 1, type: "say", say: "task" }
+			const props = {
+				chatState: makeChatState(),
+				messageHandlers: { executeButtonAction: vi.fn() } as unknown as MessageHandlers,
+				messages: [task],
+				mode: "act" as const,
+				task,
+			}
+			const { rerender } = render(<ActionButtons {...props} />)
+			const toggle = screen.getByRole("button", { name: "Other backups (2)" })
+			expect(toggle).toHaveAttribute("aria-expanded", "false")
+			expect(screen.getByText(`Retry after ${local.format(start + 250)}`)).toBeVisible()
+			fireEvent.click(toggle)
+			expect(toggle).toHaveAttribute("aria-expanded", "true")
+			const list = within(screen.getByRole("list", { name: "Other backups" }))
+			const rows = list.getAllByRole("listitem")
+			expect(rows[0]).toHaveTextContent("cerebras")
+			expect(rows[1]).toHaveTextContent("gemini")
+			expect(list.getByText(`Retry after ${local.format(start + 1750)}`)).toBeVisible()
+			expect(list.getByText(`Retry after ${local.format(start + 5000)}`)).toBeVisible()
+			act(() => vi.advanceTimersByTime(249))
+			expect(screen.queryByRole("button", { name: /Retry with/ })).not.toBeInTheDocument()
+			act(() => vi.advanceTimersByTime(1))
+			expect(screen.getByRole("button", { name: "Retry with groq" })).toBeEnabled()
+			act(() => vi.advanceTimersByTime(1500))
+			expect(screen.getByRole("button", { name: "Retry with cerebras" })).toBeEnabled()
+			expect(screen.queryByRole("button", { name: "Retry with gemini" })).not.toBeInTheDocument()
+			expect(retryWithProvider).not.toHaveBeenCalled()
+			retryWithProvider.mockResolvedValueOnce({})
+			await act(async () => fireEvent.click(list.getByRole("button", { name: "Retry with groq" })))
+			expect(retryWithProvider).toHaveBeenCalledOnce()
+			expect(retryWithProvider).toHaveBeenCalledWith(
+				expect.objectContaining({ taskId: "task-1", turnSeq: 9, providerId: "groq" }),
+			)
+			expect(screen.getByRole("button", { name: "Retry with cerebras" })).toBeDisabled()
+			expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled()
+
+			// The backend may reuse the same anchor for a different failed turn.
+			mockTurnState.mockReturnValue({ phase: "error", anchorTs: 2, seq: 10 })
+			mockCooldownState.mockReturnValue({
+				providerRecovery: { taskId: "task-1", turnSeq: 10, providers: ["gemini", "groq"] },
+			})
+			rerender(<ActionButtons {...props} />)
+			expect(screen.getByRole("button", { name: "Retry with gemini" })).toBeEnabled()
+			expect(screen.getByRole("button", { name: "Other backups (1)" })).toHaveAttribute("aria-expanded", "false")
 		} finally {
 			retryWithProvider.mockReset()
 			mockCooldownState.mockReset()

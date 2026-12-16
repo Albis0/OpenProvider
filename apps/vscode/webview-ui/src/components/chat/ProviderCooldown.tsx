@@ -1,8 +1,17 @@
 import { formatCooldownDuration } from "@shared/provider-failover"
 import { useEffect, useState } from "react"
 
-export function useCooldownClock(retryAt: number | undefined): number {
+export function useCooldownClock(deadlines: number | readonly number[] | undefined): number {
 	const [now, setNow] = useState(Date.now)
+	// Wake at each individual deadline, even if it falls between countdown ticks.
+	// Depend on the timestamp so fresh state arrays don't restart the timer.
+	const retryAt =
+		typeof deadlines === "number"
+			? deadlines
+			: deadlines?.reduce<number | undefined>(
+					(next, deadline) => (deadline > now && (next === undefined || deadline < next) ? deadline : next),
+					undefined,
+				)
 
 	useEffect(() => {
 		if (retryAt === undefined) {

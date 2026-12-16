@@ -271,6 +271,23 @@ describe("failover chain, from a real provider error", () => {
 			})
 		})
 
+		it("lets the user pick a lower-priority ready backup without changing fallback order", async () => {
+			const order: ApiProvider[] = ["nvidia", "groq", "gemini"]
+			const chain = makeHarness({ order })
+			const limited = Object.assign(new Error("Rate limited"), { statusCode: 429, retryAfterMs: 3000 })
+			await chain.fail(limited, "nvidia")
+			await chain.fail(limited, "groq")
+			await chain.fail(limited, "gemini")
+			expect(chain.coordinator.getRecoveryProviders("task-1")).toEqual(["nvidia", "groq"])
+			const resume = vi.fn(() => true)
+			expect(await chain.coordinator.retryWithBackup("task-1", "groq", resume)).toBe(false)
+			chain.setNow(1_003_000)
+			expect(await chain.coordinator.retryWithBackup("task-1", "groq", resume)).toBe(true)
+			expect(chain.config().actModeApiProvider).toBe("groq")
+			expect(resume).toHaveBeenCalledOnce()
+			expect(order).toEqual(["nvidia", "groq", "gemini"])
+		})
+
 		it("rechecks credentials and the failed turn before resuming", async () => {
 			const keys = ["nvidia", "groq"]
 			const pair = makeHarness({ withKeys: keys, order: ["nvidia", "groq"] })

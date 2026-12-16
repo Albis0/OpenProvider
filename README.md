@@ -71,7 +71,9 @@ Each provider sets its own quotas and pricing. Choose a free-tier model on each 
 
 OpenProvider skips providers without credentials and those still cooling down. It tries each provider at most once per turn. Clearing the list disables backups until you add one or select **Restore default order**.
 
-**All backups busy?** Chat shows the earliest retry time. Select **Retry with** when a backup becomes available. The countdown uses the provider's retry time or a two-minute fallback. It survives a window reload in the same workspace and clears after a successful turn.
+**All backups busy?** Chat shows the earliest retry time in your local time zone. Expand **Other backups** to compare countdowns. When several providers are ready, select **Retry with** beside the one you want. This switches the active provider and keeps your saved priority order. A countdown reaching zero never sends a request on its own.
+
+The countdown uses the provider's retry time or a two-minute fallback. It survives a window reload in the same workspace and clears after a successful turn.
 
 **History unavailable?** If the chat has a conversation and OpenProvider can't load it for a switch, the current session stays open and chat shows an error.
 

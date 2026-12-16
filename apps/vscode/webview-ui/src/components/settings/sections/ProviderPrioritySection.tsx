@@ -2,7 +2,7 @@ import type { ApiProvider } from "@shared/api"
 import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
 import { Empty } from "@shared/proto/cline/common"
 import { UpdateSettingsRequest } from "@shared/proto/cline/state"
-import { DEFAULT_FAILOVER_ORDER, type FailoverMode, getNextFallback, normalizeFailoverOrder } from "@shared/provider-failover"
+import { DEFAULT_FAILOVER_ORDER, type FailoverMode, getFallbackSchedule, normalizeFailoverOrder } from "@shared/provider-failover"
 import { ChevronDown, ChevronUp, X } from "lucide-react"
 import React, { useEffect, useMemo, useState } from "react"
 import { ProviderCooldown, useCooldownClock } from "@/components/chat/ProviderCooldown"
@@ -61,8 +61,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 	const order = useMemo(() => normalizeFailoverOrder(providerFailoverOrder ?? DEFAULT_FAILOVER_ORDER), [providerFailoverOrder])
 	const activeOutsideOrder = activeProvider && !order.includes(activeProvider) ? activeProvider : undefined
 	const retryTimes = Object.entries(providerRetryAt ?? {})
-	const lastRetryAt = Math.max(0, ...retryTimes.map(([, retryAt]) => retryAt))
-	const now = useCooldownClock(lastRetryAt || undefined)
+	const now = useCooldownClock(retryTimes.map(([, retryAt]) => retryAt))
 	const activeRetryTimes = new Map(retryTimes.filter(([, retryAt]) => retryAt > now))
 	const activeOutsideRetryAt = activeOutsideOrder ? activeRetryTimes.get(activeOutsideOrder) : undefined
 	const cooldownsOutsideOrder = [...activeRetryTimes].filter(([providerId]) => {
@@ -111,11 +110,11 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 	const hasMissingCredentials = order.some((providerId) => credentialsById?.get(providerId) === false)
 	const nextFallback =
 		activeProvider && mode !== "stop"
-			? getNextFallback(
+			? getFallbackSchedule(
 					order.filter((providerId) => providerId !== activeProvider && credentialsById?.get(providerId) === true),
 					(providerId) => activeRetryTimes.get(providerId),
 					now,
-				)
+				)[0]
 			: undefined
 	const usesDefaultOrder =
 		order.length === DEFAULT_FAILOVER_ORDER.length &&
