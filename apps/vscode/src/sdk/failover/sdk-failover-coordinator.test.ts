@@ -22,6 +22,7 @@ function makeCoordinator(
 		now?: () => number
 		cooldownStorage?: SdkFailoverCoordinatorOptions["cooldownStorage"]
 		resolveSwitchModel?: SdkFailoverCoordinatorOptions["resolveSwitchModel"]
+		getSessionProviderId?: SdkFailoverCoordinatorOptions["getSessionProviderId"]
 		getSessionModelId?: SdkFailoverCoordinatorOptions["getSessionModelId"]
 		pendingRebuild?: Promise<void>
 	} = {},
@@ -46,6 +47,7 @@ function makeCoordinator(
 		hasCredentials: (providerId) => keyed.includes(providerId),
 		normalizeSwitch: (_previous, next) => next,
 		resolveSwitchModel: overrides.resolveSwitchModel,
+		getSessionProviderId: overrides.getSessionProviderId,
 		getSessionModelId: overrides.getSessionModelId,
 		emitMessages,
 		waitForPendingRebuilds: async () => {},
@@ -133,16 +135,89 @@ describe("SdkFailoverCoordinator", () => {
 		expect(onResumeFailed).toHaveBeenCalledOnce()
 	})
 
+	it.each([
+		"nvidia",
+		"cerebras",
+		undefined,
+	])("checks the session provider (%s) before comparing the approved model", async (reported) => {
+		const { coordinator, resumeTurn, emitMessages } = makeCoordinator({
+			mode: "ask",
+			order: ["nvidia", "groq", "gemini", "cerebras"],
+			resolveSwitchModel: (id) => `${id}-model`,
+			getSessionProviderId: () => reported,
+			getSessionModelId: () => "old-model",
+		})
+		const onResumeFailed = vi.fn()
+		await coordinator.handleRateLimit({ ...attempt(), taskId: "task", onResumeFailed })
+		await vi.waitFor(() => expect(onResumeFailed).toHaveBeenCalledOnce())
+		expect(resumeTurn).not.toHaveBeenCalled()
+		const notice = JSON.parse(emitMessages.mock.calls[0][0][0].text)
+		expect(notice.providerReview).toEqual({ expected: "groq", observed: reported })
+		expect(notice.modelReview).toBeUndefined()
+		expect(notice.to).toBe("")
+		expect(coordinator.getRecoveryProviders("task")).toEqual(reported === "cerebras" ? ["gemini"] : ["gemini", "cerebras"])
+		expect(coordinator.getRecoveryOptions("task")?.modelIds.gemini).toBe("gemini-model")
+	})
+
+	it("accepts equivalent session provider spellings", async () => {
+		const { coordinator, resumeTurn } = makeCoordinator({
+			order: ["nvidia", "openai"],
+			keyed: ["nvidia", "openai"],
+			getSessionProviderId: () => "openai-compatible",
+		})
+		await coordinator.handleRateLimit(attempt())
+		expect(resumeTurn).toHaveBeenCalledWith("openai")
+	})
+
+	it("keeps remaining backups after a failed manual handoff and waits for an explicit choice", async () => {
+		let now = 1000
+		let runtime = "nvidia"
+		const { coordinator, applyApiConfiguration, resumeTurn } = makeCoordinator({
+			order: ["nvidia", "groq", "gemini"],
+			now: () => now,
+			cooldownStorage: { read: () => ({ groq: 2000, gemini: 2000 }), write: vi.fn() },
+			getSessionProviderId: () => runtime,
+		})
+		await coordinator.handleRateLimit({ ...attempt(), taskId: "task" })
+		now = 2000
+		expect(await coordinator.retryWithBackup("task", "groq", resumeTurn)).toBe(false)
+		expect(resumeTurn).not.toHaveBeenCalled()
+		expect(coordinator.getRecoveryProviders("other")).toEqual([])
+		expect(coordinator.getRecoveryProviders("task")).toEqual(["gemini"])
+		expect(applyApiConfiguration).toHaveBeenCalledOnce()
+		runtime = "gemini"
+		expect(await coordinator.retryWithBackup("task", "gemini", resumeTurn)).toBe(true)
+		expect(resumeTurn).toHaveBeenCalledOnce()
+		expect(coordinator.getRecoveryOptions("task")).toBeUndefined()
+	})
+
+	it("offers another backup even if the rebuild rejects", async () => {
+		let reject!: (error: Error) => void
+		const { coordinator, resumeTurn, emitMessages } = makeCoordinator({
+			order: ["nvidia", "groq", "gemini"],
+			pendingRebuild: new Promise<void>((_, fail) => {
+				reject = fail
+			}),
+		})
+		const onResumeFailed = vi.fn()
+		await coordinator.handleRateLimit({ ...attempt(), taskId: "task", onResumeFailed })
+		reject(new Error("private settings"))
+		await vi.waitFor(() => expect(onResumeFailed).toHaveBeenCalledOnce())
+		expect(resumeTurn).not.toHaveBeenCalled()
+		expect(emitMessages.mock.calls[0][0][0].text).not.toContain("private settings")
+		expect(coordinator.getRecoveryProviders("task")).toEqual(["gemini"])
+	})
+
 	it("drops the handoff when the turn is cancelled during the rebuild", async () => {
 		let finishRebuild!: () => void
 		const pendingRebuild = new Promise<void>((resolve) => {
 			finishRebuild = resolve
 		})
-		const { coordinator, resumeTurn, emitMessages } = makeCoordinator({ pendingRebuild })
+		const { coordinator, resumeTurn, emitMessages } = makeCoordinator({ pendingRebuild, order: ["nvidia", "groq", "gemini"] })
 		const onResumeFailed = vi.fn()
 		const isCurrentTurn = vi.fn(() => true)
 
-		await coordinator.handleRateLimit({ ...attempt(), isCurrentTurn, onResumeFailed })
+		await coordinator.handleRateLimit({ ...attempt(), taskId: "task", isCurrentTurn, onResumeFailed })
 		isCurrentTurn.mockReturnValue(false)
 		finishRebuild()
 		await vi.waitFor(() => expect(isCurrentTurn).toHaveBeenCalledTimes(2))
@@ -150,6 +225,7 @@ describe("SdkFailoverCoordinator", () => {
 		expect(resumeTurn).not.toHaveBeenCalled()
 		expect(emitMessages).not.toHaveBeenCalled()
 		expect(onResumeFailed).not.toHaveBeenCalled()
+		expect(coordinator.getRecoveryOptions("task")).toBeUndefined()
 	})
 
 	it("shares a handoff across failure notifications from the same session", async () => {
@@ -183,8 +259,8 @@ describe("SdkFailoverCoordinator", () => {
 		const pendingRebuild = new Promise<void>((resolve) => {
 			finishRebuild = resolve
 		})
-		const order: ApiProvider[] = ["nvidia", "groq"]
-		const keyed = ["nvidia", "groq"]
+		const order: ApiProvider[] = ["nvidia", "groq", "gemini"]
+		const keyed = ["nvidia", "gemini", "groq"]
 		let cooldowns: Record<string, number> = {}
 		const { coordinator, resumeTurn, emitMessages } = makeCoordinator({
 			order,
@@ -200,10 +276,10 @@ describe("SdkFailoverCoordinator", () => {
 		})
 		const onResumeFailed = vi.fn()
 
-		await coordinator.handleRateLimit({ ...attempt(), onResumeFailed })
+		await coordinator.handleRateLimit({ ...attempt(), taskId: "task", onResumeFailed })
 		switch (change) {
 			case "removed from the order":
-				order.pop()
+				order.splice(1, 1)
 				break
 			case "missing credentials":
 				keyed.pop()
@@ -216,7 +292,16 @@ describe("SdkFailoverCoordinator", () => {
 		await vi.waitFor(() => expect(onResumeFailed).toHaveBeenCalledOnce())
 
 		expect(resumeTurn).not.toHaveBeenCalled()
-		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text)).toMatchObject({ unavailable: true })
+		const notice = JSON.parse(emitMessages.mock.calls[0][0][0].text)
+		expect(notice.unavailable).toBe(true)
+		expect(coordinator.getRecoveryProviders("task")).toEqual(["gemini"])
+		if (change === "missing credentials") {
+			expect(notice.missingCredentials).toBe(true)
+		} else if (change === "on cooldown") {
+			expect(notice).toMatchObject({ from: "groq", to: "", fromRetryAt: 1_030_000 })
+		} else {
+			expect(notice.summary).toContain("groq is no longer in Provider Priority")
+		}
 	})
 
 	it("records the retry time without switching in stop mode", async () => {

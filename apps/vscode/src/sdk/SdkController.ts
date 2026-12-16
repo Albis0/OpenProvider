@@ -529,6 +529,7 @@ export class Controller {
 			normalizeSwitch: (previous, next) =>
 				normalizeProviderSwitchModel(this.providerConfigStore, previous, next, { preferSavedSelection: true }),
 			resolveSwitchModel: resolveSessionModelId,
+			getSessionProviderId: () => this.getSessionProviderId(),
 			getSessionModelId: () => this.getSessionModelId(),
 			emitMessages: (messages) =>
 				this.messages.appendAndEmit(messages, {

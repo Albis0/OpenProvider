@@ -80,9 +80,11 @@ Suppose you approve Groq just as another request uses up its quota. Chat explain
 | **Earliest fallback** | Check the local retry time. Expand **Other backups** to compare countdowns and models. |
 | **Retry with** | Choose a ready provider without changing the saved order. **Model unknown** means the model could not be identified in advance. |
 | **Provider switch unavailable** | Follow the link to **API Configuration** for missing credentials or **Provider Priority** to review your fallback list. |
-| **Retry paused** | Compare the approved model with the current settings or the model reported by the new session. Review **API Configuration** before retrying. |
+| **Retry paused** | Compare the selected provider with the one running in the session, or check which model changed. Open **API Configuration** to review your settings. |
 
-OpenProvider checks the model when you approve a switch or select **Retry with**. If the settings changed or the new session can't confirm the named model, the request stays paused for review.
+If you select Groq but the session still uses NVIDIA, **Retry paused** shows both names. OpenProvider holds the request and offers any remaining backups. If Groq hits a limit during startup, the notice shows its retry time.
+
+OpenProvider also checks the model when you approve a switch or select **Retry with**. If the settings changed or the new session can't confirm the named model, the request stays paused for review.
 
 The countdown uses the provider's retry time or a two-minute fallback. It survives a window reload in the same workspace and clears after a successful turn. Reaching zero never sends a request on its own.
 

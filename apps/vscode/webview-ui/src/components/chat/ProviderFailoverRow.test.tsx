@@ -37,6 +37,42 @@ describe("ProviderFailoverRow", () => {
 		expect(screen.queryByText(/cooldown ends in/)).not.toBeInTheDocument()
 	})
 
+	it.each([
+		"nvidia",
+		undefined,
+		{ bad: true },
+	])("distinguishes the selected provider from the active session (%j)", (observed) => {
+		const text = JSON.stringify({
+			unavailable: true,
+			summary: "Check your provider.",
+			providerReview: { expected: "groq", observed },
+		})
+		render(<ProviderFailoverRow text={text} />)
+		expect(screen.getByText("Retry paused · groq")).toBeVisible()
+		expect(screen.getByText("Selected provider")).toBeVisible()
+		expect(screen.getByText("groq")).toBeVisible()
+		expect(screen.getByText("Session provider")).toBeVisible()
+		expect(screen.getByText(typeof observed === "string" ? observed : "Provider unknown")).toBeVisible()
+		expect(screen.queryByText("Provider switched")).not.toBeInTheDocument()
+		fireEvent.click(screen.getByRole("button", { name: "Open API Configuration" }))
+		expect(navigateToSettings).toHaveBeenCalledWith("api-config")
+	})
+
+	it("tracks the interrupted backup's cooldown without claiming a successful switch", () => {
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+		const retryAt = Date.now() + 2500
+		const text = JSON.stringify({ unavailable: true, from: "groq", to: "", fromRetryAt: retryAt, summary: "Switch paused." })
+		const { rerender } = render(<ProviderFailoverRow text={text} />)
+		expect(screen.getByText("groq is rate limited · cooldown ends in 3s")).toBeVisible()
+		expect(screen.getByText(/^Retry after /)).toBeVisible()
+		expect(screen.queryByText("Provider switched")).not.toBeInTheDocument()
+		getRetryTimes.mockReturnValue({ groq: retryAt + 1000 })
+		rerender(<ProviderFailoverRow text={text} />)
+		expect(screen.getByText("groq is rate limited · cooldown ends in 4s")).toBeVisible()
+		act(() => vi.advanceTimersByTime(3500))
+		expect(screen.queryByText(/cooldown ends in/)).not.toBeInTheDocument()
+	})
+
 	it("shows the old and new model alongside a provider switch", () => {
 		render(
 			<ProviderFailoverRow

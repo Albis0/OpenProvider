@@ -39,6 +39,7 @@ export interface SdkFailoverCoordinatorOptions {
 	/** Normalizes the model id for the newly selected provider. */
 	normalizeSwitch: (previous: ApiConfiguration, next: ApiConfiguration) => ApiConfiguration
 	resolveSwitchModel?: (providerId: ApiProvider, mode: Mode, config: ApiConfiguration) => string | undefined
+	getSessionProviderId?: () => string | undefined
 	getSessionModelId?: () => string | undefined
 	emitMessages: (messages: ClineMessage[]) => void
 	/** Waits for the provider-change session restart to settle. */
@@ -95,6 +96,9 @@ interface ProviderSwitchPlan {
 }
 
 type SwitchAuthorization = "automatic" | "confirmed" | "manual"
+
+type PauseDetails = Pick<ProviderFailoverNotice, "modelReview" | "providerReview" | "missingCredentials" | "from" | "fromRetryAt">
+type SwitchIssue = Partial<PauseDetails> & { summary: string }
 
 export class SdkFailoverCoordinator {
 	/**
@@ -261,14 +265,11 @@ export class SdkFailoverCoordinator {
 			return false
 		}
 		this.beginTurn()
-		const attempt = { failedProviderId: recovery.active, summary: "Retrying the interrupted request.", isCurrentTurn }
+		const attempt = { taskId, failedProviderId: recovery.active, summary: "Retrying the interrupted request.", isCurrentTurn }
 		return this.switchTo(plan, attempt, resume, "manual")
 	}
 
-	private backupIssue(
-		provider: ApiProvider,
-		config: ApiConfiguration,
-	): Pick<ProviderFailoverNotice, "summary" | "missingCredentials"> | undefined {
+	private backupIssue(provider: ApiProvider, config: ApiConfiguration): SwitchIssue | undefined {
 		const order = normalizeFailoverOrder(this.options.getFailoverOrder() ?? DEFAULT_FAILOVER_ORDER)
 		if (!order.includes(provider)) {
 			return { summary: `${provider} is no longer in Provider Priority.` }
@@ -276,10 +277,44 @@ export class SdkFailoverCoordinator {
 		if (!this.options.hasCredentials(provider, config)) {
 			return { summary: `Credentials for ${provider} are no longer available.`, missingCredentials: true }
 		}
-		if (this.readCooldowns().has(provider)) {
-			return { summary: `${provider} went on cooldown while you were confirming the switch.` }
+		const retryAt = this.readCooldowns().get(provider)
+		if (retryAt !== undefined) {
+			return { summary: `${provider} went on cooldown during the switch.`, from: provider, fromRetryAt: retryAt }
 		}
 		return undefined
+	}
+
+	private candidateInput(
+		failedProviderId: string | undefined,
+		activeProviderId: ApiProvider | undefined,
+		config: ApiConfiguration,
+		configuredOrder = this.options.getFailoverOrder(),
+	): FailoverCandidateInput {
+		return {
+			failedProviderId,
+			activeProviderId,
+			configuredOrder,
+			exhausted: this.exhausted,
+			hasCredentials: (id) => this.options.hasCredentials(id, config),
+			cooldownUntil: this.readCooldowns(),
+			now: () => this.now(),
+		}
+	}
+
+	/** Recompute choices for an explicit retry without authorizing another switch. */
+	private offerAlternatives(
+		attempt: FailoverAttempt,
+		mode: Mode,
+		active: ApiProvider | undefined,
+		config: ApiConfiguration,
+		sessionProvider?: string,
+	): void {
+		if (!attempt.taskId) {
+			return
+		}
+		const input = this.candidateInput(attempt.failedProviderId, active, config)
+		const providers = Array.from(fallbackCandidates(input), ({ provider }) => provider).filter((id) => id !== sessionProvider)
+		this.recovery = { taskId: attempt.taskId, mode, active, providers }
 	}
 
 	/** How many times this provider has already failed this turn. */
@@ -359,19 +394,7 @@ export class SdkFailoverCoordinator {
 			this.exhausted.add(toLegacyApiProvider(active))
 		}
 
-		const candidateInput = (
-			settings: ApiConfiguration,
-			order: readonly ApiProvider[] | undefined,
-		): FailoverCandidateInput => ({
-			failedProviderId: failedProvider,
-			activeProviderId: active,
-			configuredOrder: order,
-			exhausted: this.exhausted,
-			hasCredentials: (providerId) => this.options.hasCredentials(providerId, settings),
-			cooldownUntil: this.readCooldowns(),
-			now: () => this.now(),
-		})
-		const next = selectNextProvider(candidateInput(config, configuredOrder))
+		const next = selectNextProvider(this.candidateInput(failedProvider, active, config, configuredOrder))
 
 		if (next.kind !== "ready") {
 			if (next.kind === "cooling" && attempt.taskId) {
@@ -404,12 +427,7 @@ export class SdkFailoverCoordinator {
 			}
 			const issue = this.backupIssue(next.provider, current)
 			if (issue) {
-				// Approval only covers the named backup. Offer alternatives for an explicit retry.
-				if (attempt.taskId) {
-					const input = candidateInput(current, this.options.getFailoverOrder())
-					const providers = Array.from(fallbackCandidates(input), ({ provider }) => provider)
-					this.recovery = { taskId: attempt.taskId, mode: taskMode, active, providers }
-				}
+				this.offerAlternatives(attempt, taskMode, active, current)
 				this.announce(issue.summary, { missingCredentials: issue.missingCredentials })
 				return { kind: "declined" }
 			}
@@ -478,7 +496,7 @@ export class SdkFailoverCoordinator {
 	 * Uses the same banner as a successful switch, with no `to` provider, so the
 	 * two outcomes read as one story rather than two unrelated features.
 	 */
-	private announce(reason: string, details: Pick<ProviderFailoverNotice, "modelReview" | "missingCredentials"> = {}): void {
+	private announce(reason: string, details: Partial<PauseDetails> = {}): void {
 		Logger.log(`[Failover] ${reason}`)
 		const notice: ProviderFailoverNotice = { from: "", to: "", summary: reason, unavailable: true, ...details }
 		this.options.emitMessages([
@@ -564,21 +582,61 @@ export class SdkFailoverCoordinator {
 		return this.resumeAfterSwitch(plan, attempt, pendingRebuild, resume, announceSwitch, authorization)
 	}
 
+	private reviewRebuild(
+		{ provider, mode, modelId }: ProviderSwitchPlan,
+		config: ApiConfiguration,
+		authorization: SwitchAuthorization,
+		policy: FailoverMode,
+	): SwitchIssue | undefined {
+		const issue = this.backupIssue(provider, config)
+		if (issue) {
+			return issue
+		}
+		// A failed rebuild can leave the previous provider running with a valid but unrelated model.
+		if (this.options.getSessionProviderId) {
+			const reported = this.options.getSessionProviderId()
+			const observed = reported ? toLegacyApiProvider(reported) : undefined
+			if (observed !== provider) {
+				return {
+					summary: observed
+						? "The session is still using a different provider. Check your settings before retrying."
+						: "Could not verify the session provider. Check your settings before retrying.",
+					providerReview: { expected: provider, observed },
+				}
+			}
+		}
+		if (authorization === "automatic") {
+			return policy === "ask"
+				? { summary: "The switching mode changed to Ask first. Review the selected provider, then select Retry." }
+				: undefined
+		}
+		const modelReview = this.reviewModel(provider, mode, config, modelId)
+		if (modelReview) {
+			return {
+				summary: modelReview.observed
+					? `The fallback model for ${provider} changed before the retry. Review the model, then select Retry.`
+					: `Could not verify the fallback model for ${provider}. Check the model before retrying.`,
+				modelReview,
+			}
+		}
+		return undefined
+	}
+
 	/**
 	 * Waits for the session rebuild and then resumes, outside the event handler.
 	 *
 	 * Manual recovery waits for the rebuilt session before dispatching the retry.
 	 */
 	private async resumeAfterSwitch(
-		{ provider, mode, modelId }: ProviderSwitchPlan,
+		plan: ProviderSwitchPlan,
 		attempt: FailoverAttempt,
 		pendingRebuild: Promise<void> | void,
 		resume: () => boolean,
 		announceSwitch: () => void,
 		authorization: SwitchAuthorization,
 	): Promise<boolean> {
-		let failureReason = `Could not resume the request on ${provider}. Select Retry to continue.`
-		let modelReview: ProviderFailoverNotice["modelReview"]
+		const { provider, mode } = plan
+		let issue: SwitchIssue | undefined
 		try {
 			if (pendingRebuild) {
 				await pendingRebuild
@@ -590,22 +648,15 @@ export class SdkFailoverCoordinator {
 			const config = this.options.getApiConfiguration()
 			const active = mode === "plan" ? config.planModeApiProvider : config.actModeApiProvider
 			const policy = this.options.getFailoverMode()
-			if (
-				this.options.getMode() === mode &&
-				active === provider &&
-				policy !== "stop" &&
-				!this.backupIssue(provider, config)
-			) {
-				if (authorization !== "automatic") {
-					modelReview = this.reviewModel(provider, mode, config, modelId)
+			if (this.options.getMode() !== mode || active !== provider) {
+				issue = {
+					summary: "The active provider or task mode changed during the switch. Review your settings before retrying.",
 				}
-				if (authorization === "automatic" && policy === "ask") {
-					failureReason = "The switching mode changed to Ask first. Review the selected provider, then select Retry."
-				} else if (modelReview) {
-					failureReason = modelReview.observed
-						? `The fallback model for ${provider} changed before the retry. Review the model, then select Retry.`
-						: `Could not verify the fallback model for ${provider}. Check the model before retrying.`
-				} else if (resume()) {
+			} else if (policy === "stop") {
+				issue = { summary: "Provider Priority changed to Never switch before the retry." }
+			} else {
+				issue = this.reviewRebuild(plan, config, authorization, policy)
+				if (!issue && resume()) {
 					announceSwitch()
 					return true
 				}
@@ -613,8 +664,25 @@ export class SdkFailoverCoordinator {
 		} catch (error) {
 			Logger.error(`[Failover] resume on ${provider} failed:`, error)
 		}
-		if ((attempt.onResumeFailed || authorization === "manual" || modelReview) && attempt.isCurrentTurn?.() !== false) {
-			this.announce(failureReason, { modelReview })
+		if ((attempt.onResumeFailed || authorization === "manual" || issue) && attempt.isCurrentTurn?.() !== false) {
+			// A failed rebuild may reject before we can check the new session. Re-read
+			// settings so a different mode or an explicit provider change wins.
+			if (attempt.taskId && this.options.getMode() === mode && this.options.getFailoverMode() !== "stop") {
+				try {
+					const current = this.options.getApiConfiguration()
+					const active = mode === "plan" ? current.planModeApiProvider : current.actModeApiProvider
+					if (active === provider) {
+						const runtime = this.options.getSessionProviderId?.()
+						this.offerAlternatives(attempt, mode, active, current, runtime ? toLegacyApiProvider(runtime) : undefined)
+					}
+				} catch (error) {
+					Logger.warn("[Failover] Could not prepare alternate providers:", error)
+				}
+			}
+			const { summary, ...details } = issue ?? {
+				summary: `Could not resume the request on ${provider}. Select Retry to continue.`,
+			}
+			this.announce(summary, details)
 			attempt.onResumeFailed?.()
 		}
 		return false

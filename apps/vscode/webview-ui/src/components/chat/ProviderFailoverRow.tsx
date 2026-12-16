@@ -9,6 +9,8 @@ function parseNotice(text: string): ProviderFailoverNotice {
 		const parsed: Partial<ProviderFailoverNotice> = JSON.parse(text)
 		const fromRetryAt = parsed.fromRetryAt
 		const review = parsed.modelReview
+		const provider = parsed.providerReview
+		const paused = parsed.unavailable === true && !parsed.to
 		return {
 			from: typeof parsed.from === "string" ? parsed.from : "",
 			to: typeof parsed.to === "string" ? parsed.to : "",
@@ -18,11 +20,16 @@ function parseNotice(text: string): ProviderFailoverNotice {
 				typeof fromRetryAt === "number" && Number.isFinite(new Date(fromRetryAt).getTime()) ? fromRetryAt : undefined,
 			summary: typeof parsed.summary === "string" ? parsed.summary : text,
 			unavailable: parsed.unavailable === true ? true : undefined,
-			missingCredentials:
-				parsed.unavailable === true && !parsed.to && parsed.missingCredentials === true ? true : undefined,
+			missingCredentials: paused && parsed.missingCredentials === true ? true : undefined,
+			providerReview:
+				paused && provider && typeof provider.expected === "string" && provider.expected
+					? {
+							expected: provider.expected,
+							observed: typeof provider.observed === "string" ? provider.observed : undefined,
+						}
+					: undefined,
 			modelReview:
-				parsed.unavailable === true &&
-				!parsed.to &&
+				paused &&
 				review &&
 				typeof review.provider === "string" &&
 				(review.source === "settings" || review.source === "session")
@@ -41,11 +48,24 @@ function parseNotice(text: string): ProviderFailoverNotice {
 
 export function ProviderFailoverRow({ text }: { text: string }) {
 	const { navigateToSettings, providerRetryAt } = useExtensionState()
-	const { from, to, fromModelId, toModelId, fromRetryAt, summary, unavailable, modelReview, missingCredentials } =
-		parseNotice(text)
-	const showApiConfig = !!modelReview || missingCredentials
+	const {
+		from,
+		to,
+		fromModelId,
+		toModelId,
+		fromRetryAt,
+		summary,
+		unavailable,
+		modelReview,
+		providerReview,
+		missingCredentials,
+	} = parseNotice(text)
+	const review = providerReview || modelReview
+	const pausedProvider = providerReview?.expected || modelReview?.provider
+	const unknown = providerReview ? "Provider unknown" : "Model unknown"
+	const showApiConfig = !!review || missingCredentials
 	const liveRetryAt = providerRetryAt ? providerRetryAt[toLegacyApiProvider(from)] : fromRetryAt
-	const retryAt = from && to && fromRetryAt !== undefined ? liveRetryAt : undefined
+	const retryAt = from && (to || unavailable) && fromRetryAt !== undefined ? liveRetryAt : undefined
 	const now = useCooldownClock(retryAt)
 
 	return (
@@ -53,8 +73,8 @@ export function ProviderFailoverRow({ text }: { text: string }) {
 			<div className="flex items-center gap-2">
 				<TriangleAlertIcon className="size-3 shrink-0 text-warning" />
 				<span className="text-base font-semibold text-foreground">
-					{modelReview
-						? `Retry paused · ${modelReview.provider}`
+					{pausedProvider
+						? `Retry paused · ${pausedProvider}`
 						: to
 							? "Provider switched"
 							: "Provider switch unavailable"}
@@ -82,15 +102,17 @@ export function ProviderFailoverRow({ text }: { text: string }) {
 					<code>{toModelId}</code>
 				</div>
 			)}
-			{modelReview && (
+			{review && (
 				<dl className="m-0 mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 pl-5 text-xs">
-					<dt className="text-descriptionForeground">Approved</dt>
+					<dt className="text-descriptionForeground">{providerReview ? "Selected provider" : "Approved"}</dt>
 					<dd className="m-0 break-all">
-						<code>{modelReview.expected || "Model unknown"}</code>
+						<code>{review.expected || unknown}</code>
 					</dd>
-					<dt className="text-descriptionForeground">{modelReview.source === "session" ? "Session" : "Settings"}</dt>
+					<dt className="text-descriptionForeground">
+						{providerReview ? "Session provider" : modelReview?.source === "session" ? "Session" : "Settings"}
+					</dt>
 					<dd className="m-0 break-all">
-						<code>{modelReview.observed || "Model unknown"}</code>
+						<code>{review.observed || unknown}</code>
 					</dd>
 				</dl>
 			)}

@@ -53,6 +53,10 @@ export interface ProviderFailoverNotice {
 	summary: string
 	unavailable?: true
 	missingCredentials?: true
+	providerReview?: {
+		expected: string
+		observed?: string
+	}
 	modelReview?: {
 		provider: string
 		expected?: string
