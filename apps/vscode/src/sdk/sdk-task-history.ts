@@ -16,6 +16,7 @@ import {
 } from "./legacy-task-handling"
 import type { MessageIdMinter } from "./message-id-minter"
 import { sdkMessagesToClineMessages } from "./message-translator"
+import { SdkSessionHistoryLoader } from "./sdk-session-history-loader"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import type { VscodeSessionHost } from "./vscode-session-host"
 
@@ -172,6 +173,7 @@ export function sessionHistoryRecordToHistoryItem(item: SessionHistoryRecord): H
 }
 
 export class SdkTaskHistory {
+	private readonly historyLoader = new SdkSessionHistoryLoader()
 	private cachedHistoryHost?: VscodeSessionHost
 	private cachedHistoryHostPromise?: Promise<VscodeSessionHost>
 	private cachedHistoryHostRefCount = 0
@@ -448,6 +450,13 @@ export class SdkTaskHistory {
 		}
 
 		return this.findLegacyTask(taskId) !== undefined
+	}
+
+	/** Share the active or cached reader with the metadata lookup that precedes a resume. */
+	async readResumeMessages(taskId: string, isLegacy: boolean) {
+		return this.withHistoryHost((host) =>
+			isLegacy ? this.historyLoader.loadInitialMessages(host, taskId) : this.historyLoader.loadSdkMessages(host, taskId),
+		)
 	}
 
 	async getLegacyResumeInitialMessages(taskId: string, fallbackMessages?: unknown[]): Promise<unknown[] | undefined> {

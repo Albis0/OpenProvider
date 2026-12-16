@@ -278,11 +278,7 @@ describe("SdkFollowupCoordinator", () => {
 		await coordinator.askResponse("continue")
 
 		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/task-cwd", mode: "act" })
-		expect(options.createTempSessionHost).toHaveBeenCalledOnce()
-		expect(options.loadInitialMessages).toHaveBeenCalledWith(
-			expect.objectContaining({ readMessages: expect.any(Function) }),
-			"task-1",
-		)
+		expect(options.taskHistory.readResumeMessages).toHaveBeenCalledWith("task-1", false)
 		expect(options.sessions.startNewSession).toHaveBeenCalledWith({
 			config: expect.objectContaining({ sessionId: "task-1" }),
 			interactive: true,
@@ -295,7 +291,7 @@ describe("SdkFollowupCoordinator", () => {
 		expect(options.taskHistory.updateTaskHistoryItem).toHaveBeenCalledWith(
 			expect.objectContaining({ id: "task-1", modelId: "model" }),
 		)
-		expect(options.resolveContextMentions).toHaveBeenCalledWith("continue")
+		expect(options.resolveContextMentions).toHaveBeenCalledWith("continue", "/task-cwd")
 		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledWith(
 			expect.objectContaining({ send: expect.any(Function) }),
 			"resumed-session",
@@ -314,6 +310,7 @@ describe("SdkFollowupCoordinator", () => {
 		const { coordinator, options } = makeCoordinator({ activeSession, task: makeTask(activeSession.sessionId) })
 		await coordinator.askResponse("continue")
 		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/repo/web", workspaceRoot: "/repo", mode: "act" })
+		expect(options.resolveContextMentions).toHaveBeenCalledWith("continue", "/repo")
 		expect(options.getWorkspaceRoot).not.toHaveBeenCalled()
 	})
 
@@ -331,23 +328,58 @@ describe("SdkFollowupCoordinator", () => {
 	})
 
 	it("leaves a newly opened task alone if history finishes loading late", async () => {
-		const { coordinator, options, tempHost } = makeCoordinator({ task: makeTask("task-1") })
-		options.loadInitialMessages.mockImplementationOnce(async () => {
+		const { coordinator, options } = makeCoordinator({ task: makeTask("task-1") })
+		options.taskHistory.readResumeMessages.mockImplementationOnce(async () => {
 			options.getTask.mockReturnValue(makeTask("task-2"))
 			return [{ role: "user", content: "old task" }]
 		})
 		await coordinator.askResponse("continue")
-		expect(tempHost.dispose).toHaveBeenCalledOnce()
 		expect(options.sessions.startNewSession).not.toHaveBeenCalled()
 		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
 	})
 
-	it("disposes the temporary host if reading a task fails", async () => {
-		const { coordinator, options, tempHost } = makeCoordinator({ task: makeTask("task-1") })
-		options.loadInitialMessages.mockRejectedValueOnce(new Error("read failed"))
+	it("keeps the current session when history reading fails", async () => {
+		const { coordinator, options } = makeCoordinator({ task: makeTask("task-1") })
+		options.taskHistory.readResumeMessages.mockRejectedValueOnce(new Error("read failed"))
 		await coordinator.askResponse("continue")
-		expect(tempHost.dispose).toHaveBeenCalledOnce()
+		expect(options.sessions.startNewSession).not.toHaveBeenCalled()
 		expect(options.onResumeFailed).toHaveBeenCalledOnce()
+	})
+
+	it("does not resume a visible conversation with an empty SDK transcript", async () => {
+		const task = makeTask("session-123")
+		const { coordinator, options } = makeCoordinator({ task, activeSession: makeActiveSession() })
+		options.taskHistory.readResumeMessages.mockResolvedValueOnce([])
+		await coordinator.askResponse("continue")
+		expect(options.sessions.startNewSession).not.toHaveBeenCalled()
+		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
+		expect(options.messages.emitSessionEvents).toHaveBeenCalledWith(
+			[expect.objectContaining({ text: expect.stringContaining("conversation history") })],
+			expect.anything(),
+		)
+	})
+
+	it("leaves the original session and transcript intact when mention expansion fails", async () => {
+		const task = makeTask("session-123")
+		const { coordinator, options } = makeCoordinator({ task, activeSession: makeActiveSession() })
+		options.resolveContextMentions.mockRejectedValueOnce(new Error("missing file"))
+		await coordinator.askResponse("check @file")
+		expect(options.sessions.startNewSession).not.toHaveBeenCalled()
+		expect(options.messages.appendAndEmit).not.toHaveBeenCalled()
+		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
+		expect(options.onResumeFailed).toHaveBeenCalledOnce()
+	})
+
+	it("sends once even when the metadata and webview refreshes fail", async () => {
+		const { coordinator, options } = makeCoordinator({ task: makeTask("task-1") })
+		options.taskHistory.findHistoryItem.mockResolvedValueOnce({ id: "task-1", task: "original", isLegacy: false })
+		options.taskHistory.updateTaskHistoryItem.mockRejectedValueOnce(new Error("metadata failed"))
+		options.postStateToWebview.mockRejectedValueOnce(new Error("webview closed"))
+		await coordinator.askResponse("continue")
+		expect(options.taskHistory.isLegacyTask).not.toHaveBeenCalled()
+		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledOnce()
+		expect(options.messages.appendAndEmit).toHaveBeenCalledOnce()
+		expect(options.onResumeFailed).not.toHaveBeenCalled()
 	})
 
 	it("adds a legacy warning to initial messages when resuming a legacy task", async () => {
@@ -452,10 +484,6 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		modelId: "model",
 		apiKey: "key",
 	}
-	const tempHost = {
-		readMessages: vi.fn().mockResolvedValue([{ role: "user", content: "hello" }]),
-		dispose: vi.fn().mockResolvedValue(undefined),
-	}
 	const options = {
 		stateManager: {
 			getGlobalSettingsKey: vi.fn(() => input.mode ?? "act"),
@@ -479,6 +507,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		},
 		taskHistory: {
 			findHistoryItem: vi.fn(() => input.historyItem),
+			readResumeMessages: vi.fn().mockResolvedValue([{ role: "user", content: "hello" }]),
 			updateTaskHistory: vi.fn().mockResolvedValue([]),
 			updateTaskHistoryItem: vi.fn().mockResolvedValue(undefined),
 			isLegacyTask: vi.fn().mockResolvedValue(input.isLegacyTask ?? false),
@@ -488,10 +517,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 			build: vi.fn().mockResolvedValue(config),
 		},
 		getTask: vi.fn(() => input.task),
-		createTempSessionHost: vi.fn().mockResolvedValue(tempHost),
 		getWorkspaceRoot: vi.fn().mockResolvedValue("/workspace"),
-		loadInitialMessages: vi.fn().mockResolvedValue([{ role: "user", content: "hello" }]),
-		buildStartSessionInput: vi.fn(() => ({ prompt: "start" })),
 		resolveContextMentions: vi.fn(async (text: string) => `resolved: ${text}`),
 		isClineManagedProviderActive: vi.fn(() => false),
 		emitClineAuthError: vi.fn(),
@@ -516,6 +542,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		}
 		taskHistory: SdkFollowupCoordinatorOptions["taskHistory"] & {
 			findHistoryItem: ReturnType<typeof vi.fn>
+			readResumeMessages: ReturnType<typeof vi.fn>
 			updateTaskHistory: ReturnType<typeof vi.fn>
 			updateTaskHistoryItem: ReturnType<typeof vi.fn>
 			isLegacyTask: ReturnType<typeof vi.fn>
@@ -523,9 +550,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		}
 		sessionConfigBuilder: SdkFollowupCoordinatorOptions["sessionConfigBuilder"] & { build: ReturnType<typeof vi.fn> }
 		getTask: ReturnType<typeof vi.fn>
-		createTempSessionHost: ReturnType<typeof vi.fn>
 		getWorkspaceRoot: ReturnType<typeof vi.fn>
-		loadInitialMessages: ReturnType<typeof vi.fn>
 		resolveContextMentions: ReturnType<typeof vi.fn>
 		isClineManagedProviderActive: ReturnType<typeof vi.fn>
 		emitClineAuthError: ReturnType<typeof vi.fn>
@@ -537,7 +562,6 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 	return {
 		coordinator: new SdkFollowupCoordinator(options),
 		options,
-		tempHost,
 	}
 }
 
@@ -572,5 +596,6 @@ function makeTask(taskId: string) {
 	return {
 		taskId,
 		taskState: {},
+		messageStateHandler: { getClineMessages: () => [{ type: "say", say: "task", text: "original" }] },
 	}
 }

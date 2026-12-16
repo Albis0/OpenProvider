@@ -305,6 +305,13 @@ describe("SdkTaskHistory", () => {
 		expect(updateSession).not.toHaveBeenCalled()
 	})
 
+	it("uses the existing history host for SDK resumes and propagates read errors", async () => {
+		const { history, readMessages } = makeHistory([makeSessionRecord("task-1")])
+		readMessages.mockRejectedValueOnce(new Error("history unavailable"))
+		await expect(history.readResumeMessages("task-1", false)).rejects.toThrow("history unavailable")
+		expect(readMessages).toHaveBeenCalledWith("task-1")
+	})
+
 	it("returns the original workspace root alongside a nested task directory", async () => {
 		const { history } = makeHistory([makeSessionRecord("task-1", { cwd: "/repo/web", workspaceRoot: "/repo" })])
 		await expect(history.findHistoryItem("task-1")).resolves.toMatchObject({

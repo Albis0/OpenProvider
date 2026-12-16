@@ -8,15 +8,11 @@ import type { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
 import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
+import { ensureConversationHistory } from "./sdk-session-rebuild"
 import { historyItemToSessionMetadata, type SdkTaskHistory } from "./sdk-task-history"
-import type { SdkSessionHost } from "./session-host"
+import type { SdkInitialMessages } from "./session-host"
 import type { TaskProxy } from "./task-proxy"
-import type { VscodeSessionHost } from "./vscode-session-host"
 import { resolveTaskWorkspace, sessionWorkspace } from "./workspace-root"
-
-type StartInput = Parameters<VscodeSessionHost["start"]>[0]
-type InitialMessages = StartInput["initialMessages"]
-type SessionConfig = Awaited<ReturnType<SdkSessionConfigBuilder["build"]>>
 
 export const TASK_RESUMPTION_PROMPT = "[TASK RESUMPTION] Please continue where you left off."
 
@@ -28,11 +24,8 @@ export interface SdkFollowupCoordinatorOptions {
 	taskHistory: SdkTaskHistory
 	sessionConfigBuilder: SdkSessionConfigBuilder
 	getTask: () => TaskProxy | undefined
-	createTempSessionHost: () => Promise<SdkSessionHost>
 	getWorkspaceRoot: () => Promise<string>
-	loadInitialMessages: (sessionHost: SdkSessionHost, taskId: string) => Promise<unknown[] | undefined>
-	buildStartSessionInput: (config: SessionConfig, input: { cwd: string; mode: Mode }) => StartInput
-	resolveContextMentions: (text: string) => Promise<string>
+	resolveContextMentions: (text: string, taskRoot?: string) => Promise<string>
 	isClineManagedProviderActive: () => boolean
 	emitClineAuthError: () => void
 	resetMessageTranslator: () => void
@@ -96,18 +89,14 @@ export class SdkFollowupCoordinator {
 			Logger.log(`[SdkController] Session is running - queuing follow-up message for session: ${sessionId}`)
 		}
 
-		this.options.sessions.setRunning(true)
-		if (!shouldQueue) {
-			this.emitUserFeedback(sessionId, prompt, images, files)
-		}
-
-		if (!shouldQueue) {
-			this.options.resetMessageTranslator()
-		}
-
 		const resolvedPrompt = prompt ? await this.options.resolveContextMentions(prompt) : ""
 		if (this.options.getTask() !== task || this.options.sessions.getActiveSession() !== activeSession) {
 			return
+		}
+		this.options.sessions.setRunning(true)
+		if (!shouldQueue) {
+			this.emitUserFeedback(sessionId, prompt, images, files)
+			this.options.resetMessageTranslator()
 		}
 		this.options.sessions.fireAndForgetSend(sdkHost, sessionId, resolvedPrompt, images, files, delivery)
 	}
@@ -170,11 +159,8 @@ export class SdkFollowupCoordinator {
 		const config = await this.options.sessionConfigBuilder.build({ ...workspace, mode })
 		config.sessionId = taskId
 
-		const isLegacyTask = await this.options.taskHistory.isLegacyTask(taskId)
-		const tempManager = await this.options.createTempSessionHost()
-		const persistedInitialMessages = await this.options
-			.loadInitialMessages(tempManager, taskId)
-			.finally(() => tempManager.dispose("readMessages"))
+		const isLegacyTask = historyItem?.isLegacy ?? (await this.options.taskHistory.isLegacyTask(taskId))
+		const persistedInitialMessages = await this.options.taskHistory.readResumeMessages(taskId, isLegacyTask)
 		const initialMessages = isLegacyTask
 			? await this.options.taskHistory.getLegacyResumeInitialMessages(taskId, persistedInitialMessages)
 			: persistedInitialMessages
@@ -184,10 +170,24 @@ export class SdkFollowupCoordinator {
 		if (this.options.getTask() !== task || this.options.sessions.getActiveSession() !== active) {
 			return
 		}
+		ensureConversationHistory(task, taskId, initialMessages)
+		const effectivePrompt =
+			prompt?.trim() ||
+			(historyItem
+				? `[TASK RESUMPTION] This task was interrupted. It may or may not be complete, so please reassess the task context. The conversation history has been preserved. New instructions from the user: ${historyItem.task}`
+				: TASK_RESUMPTION_PROMPT)
+		// Resolve before replacing the session or echoing a message that might never be sent.
+		const resolvedPrompt = await this.options.resolveContextMentions(
+			effectivePrompt,
+			workspace.workspaceRoot || workspace.cwd,
+		)
+		if (this.options.getTask() !== task || this.options.sessions.getActiveSession() !== active) {
+			return
+		}
 		const { startResult, sdkHost } = await this.options.sessions.startNewSession({
 			config,
 			interactive: true,
-			...(initialMessages ? { initialMessages: initialMessages as InitialMessages } : {}),
+			...(initialMessages ? { initialMessages: initialMessages as SdkInitialMessages } : {}),
 			...(historyItem ? { sessionMetadata: historyItemToSessionMetadata(historyItem, config.modelId) } : {}),
 		})
 
@@ -201,36 +201,21 @@ export class SdkFollowupCoordinator {
 		this.options.resetMessageTranslator()
 
 		if (historyItem) {
-			historyItem.ts = Date.now()
-			historyItem.modelId = config.modelId
-			await this.options.taskHistory.updateTaskHistoryItem(historyItem)
-			if (this.options.getTask() !== task) {
+			const resumed = this.options.sessions.getActiveSession()
+			await this.options.taskHistory
+				.updateTaskHistoryItem({ ...historyItem, ts: Date.now(), modelId: config.modelId })
+				.catch((error) => Logger.warn("[SdkController] Failed to refresh resumed task metadata:", error))
+			if (this.options.getTask() !== task || this.options.sessions.getActiveSession() !== resumed) {
 				return
 			}
 		}
 
-		// Echo whenever the user supplied content, including attachment-only
-		// resumes, and include the attachments in the bubble. This also keeps the
-		// visible transcript aligned with SDK history for edit/regenerate ordinal
-		// mapping: a resumption prompt carrying user attachments is counted as a
-		// visible user message, a bare resumption prompt is not.
-		if (prompt?.trim() || images?.length || files?.length) {
-			this.emitUserFeedback(startResult.sessionId, prompt, images, files)
-		}
-
-		await this.options.postStateToWebview()
-
-		const effectivePrompt =
-			prompt?.trim() ||
-			(historyItem
-				? `[TASK RESUMPTION] This task was interrupted. It may or may not be complete, so please reassess the task context. The conversation history has been preserved. New instructions from the user: ${historyItem.task}`
-				: TASK_RESUMPTION_PROMPT)
-
-		const resolvedPrompt = await this.options.resolveContextMentions(effectivePrompt)
-		if (this.options.getTask() !== task) {
-			return
-		}
+		this.emitUserFeedback(startResult.sessionId, prompt, images, files)
 		this.options.sessions.fireAndForgetSend(sdkHost, startResult.sessionId, resolvedPrompt, images, files)
+		// A failed UI refresh must not turn a dispatched request into a retry.
+		await this.options
+			.postStateToWebview()
+			.catch((error) => Logger.warn("[SdkController] Failed to post resumed task:", error))
 	}
 
 	private emitUserFeedback(sessionId: string, prompt?: string, images?: string[], files?: string[]): void {

@@ -29,8 +29,17 @@ export async function prepareSessionRebuild(options: SessionRebuildOptions, sess
 	config.sessionId = sessionId
 
 	const initialMessages = await options.loadInitialMessages(sdkHost, sessionId)
+	ensureConversationHistory(task, sessionId, initialMessages)
+	return { config, initialMessages, cwd }
+}
+
+export function ensureConversationHistory(
+	task: TaskProxy | undefined,
+	sessionId: string,
+	initialMessages: unknown[] | undefined,
+) {
 	// The SDK can also return an empty array for an unreadable transcript.
-	if (!initialMessages.length && task?.taskId === sessionId) {
+	if (!initialMessages?.length && task?.taskId === sessionId) {
 		const messages = task.messageStateHandler.getClineMessages()
 		if (
 			messages.some(
@@ -42,5 +51,4 @@ export async function prepareSessionRebuild(options: SessionRebuildOptions, sess
 			throw new Error("Could not load the conversation history for this task")
 		}
 	}
-	return { config, initialMessages, cwd }
 }

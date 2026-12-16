@@ -12,13 +12,11 @@ import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import { historyItemToSessionMetadata, type SdkTaskHistory } from "./sdk-task-history"
-import type { SdkSessionHost } from "./session-host"
 import { createTaskProxy, type TaskProxy } from "./task-proxy"
 import type { VscodeSessionHost } from "./vscode-session-host"
 import { resolveTaskWorkspace } from "./workspace-root"
 
 type StartInput = Parameters<VscodeSessionHost["start"]>[0]
-type InitialMessages = StartInput["initialMessages"]
 type SessionConfig = Awaited<ReturnType<SdkSessionConfigBuilder["build"]>>
 
 function usesClineAccountAuth(providerId: string): boolean {
@@ -49,8 +47,6 @@ export interface SdkTaskStartCoordinatorOptions {
 	onAskResponse: (text?: string, images?: string[], files?: string[]) => Promise<void>
 	onCancelTask: () => Promise<void>
 	getWorkspaceRoot: () => Promise<string>
-	createTempSessionHost: () => Promise<SdkSessionHost>
-	loadInitialMessages: (reader: SdkSessionHost, taskId: string) => Promise<unknown[] | undefined>
 	resolveContextMentions: (text: string) => Promise<string>
 	isClineManagedProviderActive: () => boolean
 	emitClineAuthError: (task?: string) => void
@@ -185,15 +181,12 @@ export class SdkTaskStartCoordinator {
 				mode: "act",
 			})
 
-			const tempManager = await this.options.createTempSessionHost()
-			const initialMessages = await this.options
-				.loadInitialMessages(tempManager, taskId)
-				.finally(() => tempManager.dispose("readMessages"))
+			const initialMessages = await this.options.taskHistory.readResumeMessages(taskId, !!historyItem.isLegacy)
 
 			const { startResult } = await this.options.sessions.startNewSession({
 				config,
 				interactive: true,
-				...(initialMessages ? { initialMessages: initialMessages as InitialMessages } : {}),
+				...(initialMessages ? { initialMessages } : {}),
 				sessionMetadata: historyItemToSessionMetadata(historyItem, config.modelId),
 			})
 

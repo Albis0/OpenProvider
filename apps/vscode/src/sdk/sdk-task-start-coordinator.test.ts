@@ -154,7 +154,7 @@ describe("SdkTaskStartCoordinator", () => {
 			totalCost: 0,
 			cwdOnTaskInitialization: "/task-cwd",
 		}
-		const { coordinator, options, state, tempHost } = makeCoordinator({ historyItem })
+		const { coordinator, options, state } = makeCoordinator({ historyItem })
 
 		await coordinator.reinitExistingTaskFromId("task-1")
 
@@ -163,9 +163,7 @@ describe("SdkTaskStartCoordinator", () => {
 		expect(isDirectory).toHaveBeenCalledWith("/task-cwd")
 		expect(options.getWorkspaceRoot).not.toHaveBeenCalled()
 		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/task-cwd", mode: "act" })
-		expect(options.createTempSessionHost).toHaveBeenCalledOnce()
-		expect(options.loadInitialMessages).toHaveBeenCalledWith(tempHost, "task-1")
-		expect(tempHost.dispose).toHaveBeenCalledWith("readMessages")
+		expect(options.taskHistory.readResumeMessages).toHaveBeenCalledWith("task-1", false)
 		expect(options.sessions.startNewSession).toHaveBeenCalledWith({
 			config: expect.objectContaining({ providerId: "anthropic", modelId: "model" }),
 			interactive: true,
@@ -225,10 +223,6 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		tokensOut: 0,
 		totalCost: 0,
 	}
-	const tempHost = {
-		readMessages: vi.fn().mockResolvedValue([{ role: "user", content: "hello" }]),
-		dispose: vi.fn().mockResolvedValue(undefined),
-	}
 	const sdkHost = {
 		send: vi.fn(),
 	}
@@ -249,6 +243,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		},
 		taskHistory: {
 			findHistoryItem: vi.fn(() => (input.hasHistoryItem === false ? undefined : historyItem)),
+			readResumeMessages: vi.fn().mockResolvedValue([{ role: "user", content: "hello" }]),
 			updateTaskHistory: vi.fn().mockResolvedValue([]),
 			updateTaskHistoryItem: vi.fn().mockResolvedValue(undefined),
 		},
@@ -277,8 +272,6 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		onAskResponse: vi.fn().mockResolvedValue(undefined),
 		onCancelTask: vi.fn().mockResolvedValue(undefined),
 		getWorkspaceRoot: vi.fn().mockResolvedValue("/workspace"),
-		createTempSessionHost: vi.fn().mockResolvedValue(tempHost),
-		loadInitialMessages: vi.fn().mockResolvedValue([{ role: "user", content: "hello" }]),
 		resolveContextMentions: vi.fn(async (text: string) => `resolved: ${text}`),
 		isClineManagedProviderActive: vi.fn(() => false),
 		emitClineAuthError: vi.fn(),
@@ -295,6 +288,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		}
 		taskHistory: SdkTaskStartCoordinatorOptions["taskHistory"] & {
 			findHistoryItem: ReturnType<typeof vi.fn>
+			readResumeMessages: ReturnType<typeof vi.fn>
 			updateTaskHistory: ReturnType<typeof vi.fn>
 			updateTaskHistoryItem: ReturnType<typeof vi.fn>
 		}
@@ -302,8 +296,6 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		buildStartSessionInput: ReturnType<typeof vi.fn>
 		createHistoryItemFromSession: ReturnType<typeof vi.fn>
 		clearTask: ReturnType<typeof vi.fn>
-		createTempSessionHost: ReturnType<typeof vi.fn>
-		loadInitialMessages: ReturnType<typeof vi.fn>
 		resolveContextMentions: ReturnType<typeof vi.fn>
 		isClineManagedProviderActive: ReturnType<typeof vi.fn>
 		emitClineAuthError: ReturnType<typeof vi.fn>
@@ -315,7 +307,6 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		coordinator: new SdkTaskStartCoordinator(options),
 		options,
 		state,
-		tempHost,
 	}
 }
 
