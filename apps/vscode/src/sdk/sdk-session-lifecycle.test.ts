@@ -197,10 +197,11 @@ describe("SdkSessionLifecycle", () => {
 
 	it("leaves the active session running when a message is queued", async () => {
 		const onSendComplete = vi.fn()
+		const onSendStart = vi.fn()
 		const send = vi.fn().mockResolvedValue(undefined)
 		const sdkHost = makeSdkHost({ send })
 		mockCreateSessionHost.mockResolvedValueOnce(sdkHost)
-		const lifecycle = makeLifecycle({ onSendComplete })
+		const lifecycle = makeLifecycle({ onSendComplete, onSendStart })
 		// biome-ignore lint/suspicious/noExplicitAny: focused fake for lifecycle unit test
 		await lifecycle.startNewSession({} as any)
 
@@ -209,6 +210,47 @@ describe("SdkSessionLifecycle", () => {
 		await vi.waitFor(() => expect(send).toHaveBeenCalled())
 
 		expect(onSendComplete).not.toHaveBeenCalled()
+		expect(onSendStart).not.toHaveBeenCalled()
+		lifecycle.beginTurn("session-123")
+		expect(onSendStart).toHaveBeenCalledOnce()
+		expect(lifecycle.getActiveSession()?.isRunning).toBe(true)
+	})
+
+	it("reports rejected queue entries without failing the active turn", async () => {
+		const onQueueError = vi.fn()
+		const onSendError = vi.fn()
+		const sdkHost = makeSdkHost({ send: vi.fn().mockRejectedValue(new Error("queue rejected")) })
+		mockCreateSessionHost.mockResolvedValueOnce(sdkHost)
+		const lifecycle = makeLifecycle({ onQueueError, onSendError })
+		await lifecycle.startNewSession({} as StartInput)
+
+		lifecycle.fireAndForgetSend(sdkHost as unknown as SendHost, "session-123", "later", undefined, undefined, "queue")
+		await vi.waitFor(() => expect(onQueueError).toHaveBeenCalledWith("session-123"))
+
+		expect(onSendError).not.toHaveBeenCalled()
+		expect(lifecycle.getActiveSession()?.isRunning).toBe(true)
+	})
+
+	it.each(["completion", "failure"])("ignores a late %s after the next turn starts on the same session", async (outcome) => {
+		const onSendComplete = vi.fn()
+		const onSendError = vi.fn()
+		let settle!: () => void
+		const pending = new Promise<void>((resolve, reject) => {
+			settle = () => (outcome === "failure" ? reject(new Error("late")) : resolve())
+		})
+		const sdkHost = makeSdkHost({ send: vi.fn(() => pending) })
+		mockCreateSessionHost.mockResolvedValueOnce(sdkHost)
+		const lifecycle = makeLifecycle({ onSendComplete, onSendError })
+		await lifecycle.startNewSession({} as StartInput)
+		lifecycle.fireAndForgetSend(sdkHost as unknown as SendHost, "session-123", "first")
+		lifecycle.setRunning(false)
+		lifecycle.beginTurn("session-123")
+		lifecycle.setRunning(true)
+		settle()
+		await new Promise((resolve) => setTimeout(resolve, 0))
+
+		expect(onSendComplete).not.toHaveBeenCalled()
+		expect(onSendError).not.toHaveBeenCalled()
 		expect(lifecycle.getActiveSession()?.isRunning).toBe(true)
 	})
 

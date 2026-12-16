@@ -168,11 +168,23 @@ describe("SdkSessionEventCoordinator", () => {
 		await coordinator.handleSessionEvent(event)
 
 		expect(clearTurnOutcome).toHaveBeenCalledOnce()
-		expect(options.beginProviderFailureTelemetryTurn).toHaveBeenCalledOnce()
+		expect(options.sessions.beginTurn).toHaveBeenCalledWith("session-123")
 		expect(options.sessions.setRunning).toHaveBeenCalledWith(true)
 		expect(options.setTurnPhase).toHaveBeenCalledWith("streaming")
 		expect(options.messages.appendAndEmit).toHaveBeenCalledWith([message], event)
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
+	})
+
+	it("preserves provider history and turn outcome when steering a running turn", async () => {
+		const { coordinator, options } = makeCoordinator()
+		const clear = vi.spyOn(options.messageTranslatorState, "clearTurnOutcome")
+		await coordinator.handleSessionEvent({
+			type: "pending_prompt_submitted",
+			payload: { sessionId: "session-123", id: "p", prompt: "steer", delivery: "steer", attachmentCount: 0 },
+		} as CoreSessionEvent)
+
+		expect(options.sessions.beginTurn).not.toHaveBeenCalled()
+		expect(clear).not.toHaveBeenCalled()
 	})
 
 	it("posts state for queued prompt turn start even when no transcript message is emitted", async () => {
@@ -580,6 +592,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		messageTranslatorState: new MessageTranslatorState(),
 		sessions: {
 			getActiveSession: vi.fn(() => activeSession),
+			beginTurn: vi.fn(),
 			setRunning: vi.fn(),
 		},
 		messages: {
@@ -593,7 +606,6 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		setTurnPhase: vi.fn(),
 		getTurnPhase: input.getTurnPhase,
 		captureProviderApiError: vi.fn(),
-		beginProviderFailureTelemetryTurn: vi.fn(),
 		onProviderTurnCompleted: input.onProviderTurnCompleted,
 		translateSessionEvent: vi.fn(() => input.translation ?? { messages: [], sessionEnded: false, turnComplete: false }),
 		isClineFreeModel: input.isClineFreeModel,
@@ -607,7 +619,6 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		taskHistory: SdkSessionEventCoordinatorOptions["taskHistory"] & { updateTaskUsage: ReturnType<typeof vi.fn> }
 		postStateToWebview: ReturnType<typeof vi.fn>
 		captureProviderApiError: ReturnType<typeof vi.fn>
-		beginProviderFailureTelemetryTurn: ReturnType<typeof vi.fn>
 		translateSessionEvent: ReturnType<typeof vi.fn>
 		messageTranslatorState: MessageTranslatorState
 	}

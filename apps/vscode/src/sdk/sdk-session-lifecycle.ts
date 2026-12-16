@@ -43,6 +43,7 @@ export interface SdkSessionLifecycleOptions {
 	/** Shared SDK telemetry service owned by SdkController. */
 	telemetry?: ITelemetryService
 	onSendStart?: (sessionId: string) => void
+	onQueueError?: (sessionId: string) => void
 	onSendComplete: (sessionId: string) => Promise<void> | void
 	onSendError: (error: unknown, sessionId: string) => Promise<void> | void
 	/**
@@ -57,6 +58,7 @@ export interface SdkSessionLifecycleOptions {
 
 export class SdkSessionLifecycle {
 	private activeSession: ActiveSession | undefined
+	private turnSequence = 0
 	private sharedHost: SdkSessionHost | undefined
 	private sharedHostPromise: Promise<SdkSessionHost> | undefined
 	private sharedHostUnsubscribe: (() => void) | undefined
@@ -360,6 +362,12 @@ export class SdkSessionLifecycle {
 		return this.sharedHostPromise
 	}
 
+	/** A queued prompt starts its turn when the SDK submits it, which can precede the previous send settling. */
+	beginTurn(sessionId: string): void {
+		this.turnSequence++
+		this.options.onSendStart?.(sessionId)
+	}
+
 	fireAndForgetSend(
 		sdkHost: SdkSessionHost,
 		sessionId: string,
@@ -368,16 +376,14 @@ export class SdkSessionLifecycle {
 		files?: string[],
 		delivery?: "queue" | "steer",
 	): void {
-		// Captured by object identity, not sessionId: rebuilds (mode change) reuse
-		// the same sessionId for the replacement session, so only reference
-		// equality can tell this send's session apart from a successor. If the
-		// session was replaced by the time the send settles, the settle callbacks
-		// must not run bookkeeping against the successor (e.g. flipping a live
-		// auto-continued run to isRunning=false, which makes the event coordinator
-		// treat the new turn's completion as a cancelled-turn straggler).
+		// Rebuilds reuse session ids. Queued turns even reuse the same session object.
 		const sessionAtSend = this.activeSession
+		if (!delivery) {
+			this.beginTurn(sessionId)
+		}
+		const turnAtSend = this.turnSequence
 		const isSuperseded = (label: string): boolean => {
-			if (this.activeSession === sessionAtSend) {
+			if (this.activeSession === sessionAtSend && this.turnSequence === turnAtSend) {
 				return false
 			}
 			Logger.debug(`[SdkController] Ignoring ${label} of superseded send for session: ${sessionId}`)
@@ -391,7 +397,6 @@ export class SdkSessionLifecycle {
 		// stripModeNotices.
 		const notice = this.options.consumeModeSwitchNotice?.(sessionId)
 		const noticedPrompt = notice ? `${formatModeSwitchNotice(notice.from, notice.to)}\n${prompt}` : prompt
-		this.options.onSendStart?.(sessionId)
 		sdkHost
 			.send({
 				sessionId,
@@ -415,6 +420,13 @@ export class SdkSessionLifecycle {
 			.catch(async (error: unknown) => {
 				if (isAbortError(error)) {
 					Logger.debug(`[SdkController] Agent turn aborted (expected): ${sessionId}`)
+					return
+				}
+				if (delivery) {
+					Logger.error("[SdkController] Failed to queue follow-up:", error)
+					if (this.activeSession === sessionAtSend) {
+						this.options.onQueueError?.(sessionId)
+					}
 					return
 				}
 				if (isSuperseded("failure")) {

@@ -41,6 +41,9 @@ export interface SdkFollowupCoordinatorOptions {
 }
 
 export class SdkFollowupCoordinator {
+	// Only serialize preparation through dispatch. Approval answers must bypass this wait.
+	private readonly submissions = new WeakMap<TaskProxy, Promise<void>>()
+
 	constructor(private readonly options: SdkFollowupCoordinatorOptions) {}
 
 	async askResponse(
@@ -58,8 +61,34 @@ export class SdkFollowupCoordinator {
 			return
 		}
 
-		let activeSession = this.options.sessions.getActiveSession()
 		const task = this.options.getTask()
+		if (!task) {
+			return this.sendFollowup(task, prompt, images, files, turnPhaseAtSubmit)
+		}
+		const previous = this.submissions.get(task)
+		const submit = () => this.sendFollowup(task, prompt, images, files, turnPhaseAtSubmit)
+		const pending = previous ? previous.then(submit, submit) : submit()
+		this.submissions.set(task, pending)
+		try {
+			await pending
+		} finally {
+			if (this.submissions.get(task) === pending) {
+				this.submissions.delete(task)
+			}
+		}
+	}
+
+	private async sendFollowup(
+		task: TaskProxy | undefined,
+		prompt?: string,
+		images?: string[],
+		files?: string[],
+		turnPhaseAtSubmit?: TurnPhase,
+	): Promise<void> {
+		if (this.options.getTask() !== task) {
+			return
+		}
+		let activeSession = this.options.sessions.getActiveSession()
 		const submittedDuringActiveTurn = turnPhaseAtSubmit === "streaming" || turnPhaseAtSubmit === "awaiting_approval"
 		const isActiveTurnInProgress = () => !!activeSession && (activeSession.isRunning || submittedDuringActiveTurn)
 		if (!isActiveTurnInProgress()) {
@@ -93,8 +122,8 @@ export class SdkFollowupCoordinator {
 		if (this.options.getTask() !== task || this.options.sessions.getActiveSession() !== activeSession) {
 			return
 		}
-		this.options.sessions.setRunning(true)
 		if (!shouldQueue) {
+			this.options.sessions.setRunning(true)
 			this.emitUserFeedback(sessionId, prompt, images, files)
 			this.options.resetMessageTranslator()
 		}

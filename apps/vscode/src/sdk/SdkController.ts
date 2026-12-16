@@ -369,10 +369,28 @@ export class Controller {
 				return this._terminalManager
 			},
 			onSendStart: () => {
-				this.beginProviderFailureTelemetryTurn()
+				this.providerFailureTelemetryTurnGate.beginTurn()
 				// Forget which providers were rate limited earlier: a fresh turn
 				// may well be minutes later, by which time a limit has reset.
 				this.failover.beginTurn()
+			},
+			onQueueError: (sessionId) => {
+				this.messages.appendAndEmit(
+					[
+						{
+							ts: Date.now(),
+							type: "say",
+							say: "error",
+							text: "Could not queue your message. Please send it again.",
+							partial: false,
+						},
+					],
+					{
+						type: "status",
+						payload: { sessionId, status: this.sessions.getActiveSession()?.isRunning ? "running" : "idle" },
+					},
+				)
+				this.postStateToWebview().catch((err) => Logger.error("[SdkController] Failed to show queue error:", err))
 			},
 			// this.mode is assigned later in this constructor; the closure only
 			// runs at send time, long after construction completes.
@@ -577,7 +595,10 @@ export class Controller {
 			resolveContextMentions: (text, root) => this.resolveContextMentions(text, root),
 			isClineManagedProviderActive: () => this.isClineManagedProviderActive(),
 			emitClineAuthError: () => this.emitClineAuthErrorWithTelemetry(),
-			resetMessageTranslator: () => this.resetMessageTranslatorAndFence(),
+			resetMessageTranslator: () => {
+				this.messageTranslatorState.clearTurnOutcome()
+				this.resetMessageTranslatorAndFence()
+			},
 			postStateToWebview: () => this.postStateToWebview(),
 			onResumeFailed: () => {
 				this.turnStateTracker.set("error")
@@ -643,7 +664,6 @@ export class Controller {
 			setTurnPhase: (phase, anchorTs) => this.turnStateTracker.set(phase, anchorTs),
 			getTurnPhase: () => this.turnStateTracker.currentPhase,
 			captureProviderApiError: (event) => this.captureProviderFailure(event),
-			beginProviderFailureTelemetryTurn: () => this.beginProviderFailureTelemetryTurn(),
 			onProviderTurnCompleted: (sessionId) => {
 				const providerId = this.getSessionProviderId(sessionId)
 				if (providerId) {
@@ -1104,10 +1124,6 @@ export class Controller {
 		return modelId && modelId !== "unknown" ? modelId : undefined
 	}
 
-	private beginProviderFailureTelemetryTurn(): void {
-		this.providerFailureTelemetryTurnGate.beginTurn()
-	}
-
 	/**
 	 * Check if the active API provider uses Cline account auth for the current mode.
 	 */
@@ -1417,8 +1433,7 @@ export class Controller {
 		// session-event coordinator will set the terminal phase (completed/awaiting_followup/error)
 		// when this turn ends.
 		this.turnStateTracker.set("streaming")
-		// Clear the previous turn's completion signal so this new turn's phase is computed fresh.
-		this.messageTranslatorState.clearTurnOutcome()
+		// The follow-up or pending_prompt_submitted handler clears the outcome when the next turn actually starts.
 		await this.followups.askResponse(prompt, images, files, this.task?.taskState?.askResponse, turnStateBefore.phase)
 	}
 

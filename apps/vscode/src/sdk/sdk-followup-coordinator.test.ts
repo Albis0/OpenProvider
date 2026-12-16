@@ -93,6 +93,64 @@ describe("SdkFollowupCoordinator", () => {
 		)
 	})
 
+	it("keeps submissions in order through slow context expansion while allowing approvals", async () => {
+		const activeSession = makeActiveSession({ isRunning: true })
+		const { coordinator, options } = makeCoordinator({ activeSession, task: makeTask("session-123") })
+		let release!: (value: string) => void
+		options.resolveContextMentions.mockReturnValueOnce(
+			new Promise<string>((resolve) => {
+				release = resolve
+			}),
+		)
+
+		const first = coordinator.askResponse("read @file")
+		const second = coordinator.askResponse("test", ["image.png"])
+		options.interactions.resolvePendingToolApproval.mockReturnValueOnce(true)
+		await coordinator.askResponse("yes", undefined, undefined, "yesButtonClicked")
+		expect(options.resolveContextMentions).toHaveBeenCalledTimes(1)
+		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
+		release("read contents")
+		await Promise.all([first, second])
+
+		expect(options.sessions.fireAndForgetSend.mock.calls.map((args) => args.slice(2))).toEqual([
+			["read contents", undefined, undefined, "queue"],
+			["resolved: test", ["image.png"], undefined, "queue"],
+		])
+	})
+
+	it("lets a new task send immediately and drops outstanding submissions from the old task", async () => {
+		const activeSession = makeActiveSession({ isRunning: true })
+		const { coordinator, options } = makeCoordinator({ activeSession, task: makeTask("session-123") })
+		let release!: (value: string) => void
+		options.resolveContextMentions.mockReturnValueOnce(
+			new Promise<string>((resolve) => {
+				release = resolve
+			}),
+		)
+		const first = coordinator.askResponse("read @file")
+		const second = coordinator.askResponse("test")
+		options.getTask.mockReturnValue(makeTask("new-task"))
+		options.sessions.getActiveSession.mockReturnValue({ ...makeActiveSession({ isRunning: true }), sessionId: "new-task" })
+		await coordinator.askResponse("new")
+		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledOnce()
+		release("read contents")
+		await Promise.all([first, second])
+		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledOnce()
+		expect(options.sessions.fireAndForgetSend.mock.calls[0][2]).toBe("resolved: new")
+	})
+
+	it("continues with later submissions when a context lookup fails", async () => {
+		const activeSession = makeActiveSession({ isRunning: true })
+		const { coordinator, options } = makeCoordinator({ activeSession, task: makeTask("session-123") })
+		options.resolveContextMentions.mockRejectedValueOnce(new Error("cannot read file"))
+		const first = coordinator.askResponse("read @file")
+		const second = coordinator.askResponse("test")
+		await expect(first).rejects.toThrow("cannot read file")
+		await second
+		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledOnce()
+		expect(options.sessions.fireAndForgetSend.mock.calls[0][2]).toBe("resolved: test")
+	})
+
 	it("queues a follow-up when the turn phase is still streaming even if the session running flag is stale", async () => {
 		const activeSession = makeActiveSession({ isRunning: false })
 		const task = makeTask("session-123")
@@ -100,6 +158,7 @@ describe("SdkFollowupCoordinator", () => {
 
 		await coordinator.askResponse("queued while streaming", undefined, undefined, "messageResponse", "streaming")
 
+		expect(options.sessions.setRunning).not.toHaveBeenCalled()
 		expect(options.waitForPendingRebuilds).not.toHaveBeenCalled()
 		expect(options.sessions.startNewSession).not.toHaveBeenCalled()
 		expect(options.messages.appendAndEmit).not.toHaveBeenCalled()

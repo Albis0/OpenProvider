@@ -69,7 +69,6 @@ export interface SdkSessionEventCoordinatorOptions {
 	setTurnPhase?: (phase: TurnPhase, anchorTs?: number) => void
 	getTurnPhase?: () => TurnPhase
 	captureProviderApiError?: (event: ProviderFailureTelemetry) => void
-	beginProviderFailureTelemetryTurn?: () => void
 	onProviderTurnCompleted?: (sessionId: string) => void
 	/**
 	 * Offered every agent-level failure, so provider failover can act on it.
@@ -178,8 +177,11 @@ export class SdkSessionEventCoordinator {
 			}
 		}
 		if (event.type === "pending_prompt_submitted") {
-			this.options.beginProviderFailureTelemetryTurn?.()
-			this.options.messageTranslatorState.clearTurnOutcome()
+			// Steer can be consumed inside an existing turn. Only a new turn resets failover.
+			if (event.payload.delivery === "queue" || !activeSession.isRunning) {
+				this.options.sessions.beginTurn(activeSession.sessionId)
+				this.options.messageTranslatorState.clearTurnOutcome()
+			}
 			this.options.sessions.setRunning(true)
 			this.options.setTurnPhase?.(PROVIDER_FAILURE_PHASE.STREAMING)
 		}
