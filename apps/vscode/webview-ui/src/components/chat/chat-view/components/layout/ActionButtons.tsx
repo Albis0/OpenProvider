@@ -1,3 +1,4 @@
+import type { ApiProvider } from "@shared/api"
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
 import { RetryWithProviderRequest } from "@shared/proto/cline/task"
@@ -6,7 +7,7 @@ import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
 import type React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ProviderCooldown, useCooldownClock } from "@/components/chat/ProviderCooldown"
-import { ProviderRecoveryAction } from "@/components/chat/ProviderRecoveryAction"
+import { ProviderRecoveryAction, ProviderRetryFeedback } from "@/components/chat/ProviderRecoveryAction"
 import { TaskServiceClient } from "@/services/grpc-client"
 import { useExtensionState } from "../../../../../context/ExtensionStateContext"
 import { ButtonActionType, getButtonConfigFromState } from "../../shared/buttonConfig"
@@ -20,18 +21,31 @@ interface ActionButtonsProps {
 	mode: Mode
 }
 
+interface FooterAction {
+	identity: string
+	taskId?: string
+	retry?: { provider: ApiProvider; modelId: string }
+	failed?: boolean
+}
+
+function matchesAction(action: FooterAction | undefined, identity: string, taskId?: string): boolean {
+	return action?.identity === identity && (!taskId || !action.taskId || action.taskId === taskId)
+}
+
 /**
  * Action buttons area including approve/reject buttons
  */
 export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, chatState, mode, messageHandlers }) => {
 	const { inputValue, selectedImages, selectedFiles, setSendingDisabled } = chatState
-	const { apiConfiguration, turnState, foregroundCommandRunning, providerRetryAt, providerRecovery } = useExtensionState()
+	const { apiConfiguration, turnState, foregroundCommandRunning, providerRetryAt, providerRecovery, currentTaskItem } =
+		useExtensionState()
+	const taskId = currentTaskItem?.id ?? providerRecovery?.taskId
 
 	// Tracks the ask the user last acted on. Clicking a footer button latches this so the
 	// buttons disable immediately (and survive the trailing bookkeeping re-renders before the
 	// backend advances the turn). It is a ref, not state, so it can be compared against the
 	// current ask during render without scheduling an extra update.
-	const processedAskRef = useRef<string | undefined>(undefined)
+	const processedAskRef = useRef<FooterAction | undefined>(undefined)
 	// Forces a re-render when the latch flips; the counter value itself is unused.
 	const [, bumpRender] = useState(0)
 
@@ -59,13 +73,19 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 	// message) changes on every new ask, making it the reliable signal that a fresh decision is
 	// due even when the config object is identical. Folding the config's button text in also
 	// covers a same-anchor transition between different button sets.
-	const askIdentity = `${turnState?.phase === "error" ? turnState.seq : ""}:${turnState?.anchorTs ?? lastMessage?.ts ?? ""}:${buttonConfig.primaryText ?? ""}:${buttonConfig.secondaryText ?? ""}`
+	// An error may have no anchor. Status messages appended while a provider is
+	// starting must not unlock Retry or Start New Task for that same failed turn.
+	const askIdentity =
+		turnState?.phase === "error"
+			? `error:${task?.ts}:${turnState.seq}`
+			: `${turnState?.anchorTs ?? lastMessage?.ts ?? ""}:${buttonConfig.primaryText ?? ""}:${buttonConfig.secondaryText ?? ""}`
 
 	// The buttons are "processing" only while the user's click is being handled for the current
 	// ask. Because the latch is keyed on the ask identity, a new ask (even one reusing the same
 	// shared config object) is never seen as already-processed, so its buttons are interactive
 	// again.
-	const isProcessing = processedAskRef.current === askIdentity
+	const currentAction = matchesAction(processedAskRef.current, askIdentity, taskId) ? processedAskRef.current : undefined
+	const isProcessing = !!currentAction && !currentAction.failed
 
 	// Mirror the config's sending-disabled flag into chat state whenever the active button set
 	// changes.
@@ -84,31 +104,30 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 	}, [lastMessage?.type, lastMessage?.say, secondLastMessage?.ask, chatState])
 
 	const runAction = useCallback(
-		async (action: () => Promise<unknown>) => {
-			if (processedAskRef.current === askIdentity) {
+		async (action: () => Promise<unknown>, retry?: FooterAction["retry"]) => {
+			if (matchesAction(processedAskRef.current, askIdentity, taskId) && !processedAskRef.current?.failed) {
 				return
 			}
 			// Latch this ask as processed and force a render so the buttons disable immediately.
-			processedAskRef.current = askIdentity
+			const pending = { identity: askIdentity, taskId, retry }
+			processedAskRef.current = pending
 			bumpRender((n) => n + 1)
 
 			try {
 				await action()
-			} catch (error) {
-				// Re-enable on error so the user is not stuck; a later ask would clear the latch
-				// on its own, but failures keep the same ask.
-				if (processedAskRef.current === askIdentity) {
-					processedAskRef.current = undefined
+			} catch {
+				// A late rejection belongs to the exact click that started it.
+				if (processedAskRef.current === pending) {
+					processedAskRef.current = retry ? { ...pending, failed: true } : undefined
 					bumpRender((n) => n + 1)
 				}
-				throw error
 			}
 		},
-		[askIdentity],
+		[askIdentity, taskId],
 	)
 	const handleActionClick = useCallback(
 		(action: ButtonActionType, text?: string, images?: string[], files?: string[]) => {
-			void runAction(() => messageHandlers.executeButtonAction(action, text, images, files)).catch(() => {})
+			void runAction(() => messageHandlers.executeButtonAction(action, text, images, files))
 		},
 		[messageHandlers, runAction],
 	)
@@ -145,12 +164,23 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 
 	const opacity = canInteract || isStreaming ? 1 : 0.5
 	const recovery =
-		primaryAction === "retry" && turnState?.phase === "error" && providerRecovery?.turnSeq === turnState.seq
+		primaryAction === "retry" &&
+		turnState?.phase === "error" &&
+		providerRecovery?.turnSeq === turnState.seq &&
+		providerRecovery.taskId === taskId
 			? providerRecovery
 			: undefined
 
 	return (
-		<div className="flex flex-col gap-1 px-3.5" style={{ opacity }}>
+		<div className="flex flex-col gap-1 px-3.5">
+			{currentAction?.retry && (
+				<ProviderRetryFeedback
+					{...currentAction.retry}
+					failed={!!currentAction.failed}
+					recovery={recovery}
+					retryAt={providerRetryAt?.[currentAction.retry.provider]}
+				/>
+			)}
 			{provider && retryAt !== undefined && (
 				<ProviderCooldown label={`${provider} is rate limited`} now={now} retryAt={retryAt} showRetryTime />
 			)}
@@ -160,22 +190,24 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 					key={`${recovery.taskId}:${recovery.turnSeq}`}
 					modelIds={recovery.modelIds}
 					onRetry={(providerId, expectedModelId) =>
-						runAction(() =>
-							TaskServiceClient.retryWithProvider(
-								RetryWithProviderRequest.create({
-									taskId: recovery.taskId,
-									turnSeq: recovery.turnSeq,
-									providerId,
-									expectedModelId,
-								}),
-							),
+						runAction(
+							() =>
+								TaskServiceClient.retryWithProvider(
+									RetryWithProviderRequest.create({
+										taskId: recovery.taskId,
+										turnSeq: recovery.turnSeq,
+										providerId,
+										expectedModelId,
+									}),
+								),
+							{ provider: providerId, modelId: expectedModelId },
 						)
 					}
 					providers={recovery.providers}
 					retryTimes={providerRetryAt}
 				/>
 			)}
-			<div className="flex">
+			<div className="flex" style={{ opacity }}>
 				{primaryText && primaryAction && (
 					<VSCodeButton
 						appearance="primary"

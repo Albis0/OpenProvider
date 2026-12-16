@@ -15,7 +15,9 @@ vi.mock("@vscode/webview-ui-toolkit/react", () => ({
 }))
 
 const mockTurnState = vi.fn<() => TurnState | undefined>(() => undefined)
-const mockCooldownState = vi.fn<() => Pick<ExtensionState, "providerRetryAt" | "providerRecovery">>(() => ({}))
+const mockCooldownState = vi.fn<() => Pick<ExtensionState, "providerRetryAt" | "providerRecovery" | "currentTaskItem">>(
+	() => ({}),
+)
 const retryWithProvider = vi.hoisted(() => vi.fn())
 vi.mock("@/services/grpc-client", () => ({ TaskServiceClient: { retryWithProvider } }))
 vi.mock("../../../../../context/ExtensionStateContext", () => ({
@@ -119,11 +121,12 @@ describe("ActionButtons", () => {
 			act(() => vi.advanceTimersByTime(3000))
 			retryWithProvider.mockRejectedValueOnce(new Error("groq became unavailable"))
 			await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry with groq" })))
-			expect(screen.getByRole("alert")).toHaveTextContent("Could not retry with this provider")
+			expect(screen.getByRole("alert")).toHaveTextContent("Could not retry with groq")
 			expect(retryWithProvider).toHaveBeenNthCalledWith(1, expect.objectContaining({ providerId: "groq" }))
 
 			act(() => vi.advanceTimersByTime(2000))
-			expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+			// Groq moved into the collapsed list, but the failure still belongs to this turn.
+			expect(screen.getByRole("alert")).toHaveTextContent("Could not retry with groq")
 			retryWithProvider.mockResolvedValue({})
 			await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry with gemini" })))
 			expect(retryWithProvider).toHaveBeenNthCalledWith(
@@ -235,7 +238,7 @@ describe("ActionButtons", () => {
 			await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry with groq" })))
 			selectModel("new-model")
 			rerender(<ActionButtons {...props} />)
-			expect(screen.getByRole("alert")).toHaveTextContent("The model changed")
+			expect(screen.getByRole("alert")).toHaveTextContent("The model changed for groq from old-model to new-model")
 			expect(screen.getByText("new-model")).toBeVisible()
 			expect(retryWithProvider).toHaveBeenCalledOnce()
 			expect(retryWithProvider).toHaveBeenCalledWith(expect.objectContaining({ expectedModelId: "old-model" }))
@@ -247,6 +250,142 @@ describe("ActionButtons", () => {
 			retryWithProvider.mockReset()
 			mockCooldownState.mockReset()
 			mockTurnState.mockReset()
+		}
+	})
+
+	it("keeps an unanchored retry locked and shows the clicked model while the session restarts", async () => {
+		try {
+			const task: ClineMessage = { ts: 1, type: "say", say: "task" }
+			const executeButtonAction = vi.fn()
+			const props = {
+				task,
+				messages: [task],
+				mode: "act" as const,
+				chatState: makeChatState(),
+				messageHandlers: { executeButtonAction } as unknown as MessageHandlers,
+			}
+			mockTurnState.mockReturnValue({ phase: "error", seq: 15 })
+			mockCooldownState.mockReturnValue({
+				providerRecovery: {
+					taskId: "task-1",
+					turnSeq: 15,
+					providers: ["groq", "gemini"],
+					modelIds: { groq: "selected-model" },
+				},
+			})
+			let fail!: () => void
+			retryWithProvider.mockImplementationOnce(
+				() =>
+					new Promise<void>((_, reject) => {
+						fail = () => reject(new Error("private provider data"))
+					}),
+			)
+			const { rerender } = render(<ActionButtons {...props} />)
+			fireEvent.click(screen.getByRole("button", { name: "Retry with groq" }))
+			expect(screen.getByRole("status")).toHaveTextContent("Switching to groq · selected-model")
+			const status: ClineMessage = { ts: 3, type: "say", say: "provider_failover" }
+			rerender(<ActionButtons {...props} messages={[task, status]} />)
+			fireEvent.click(screen.getByRole("button", { name: "Other backups (1)" }))
+			fireEvent.click(screen.getByRole("button", { name: "Retry with gemini" }))
+			fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+			expect(screen.getByRole("button", { name: "Start New Task" })).toBeDisabled()
+			expect(retryWithProvider).toHaveBeenCalledOnce()
+			expect(executeButtonAction).not.toHaveBeenCalled()
+			mockCooldownState.mockReturnValue({ providerRecovery: null })
+			rerender(<ActionButtons {...props} messages={[task, status]} />)
+			expect(screen.getByRole("status")).toHaveTextContent("Switching to groq · selected-model")
+			expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled()
+			await act(async () => fail())
+			expect(screen.getByRole("alert")).toHaveTextContent("Could not resume with groq")
+			expect(screen.queryByText(/private provider data/)).not.toBeInTheDocument()
+			expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled()
+			expect(screen.queryByRole("status")).not.toBeInTheDocument()
+		} finally {
+			retryWithProvider.mockReset()
+			mockCooldownState.mockReset()
+			mockTurnState.mockReset()
+		}
+	})
+
+	it("ignores a late rejection from another task with the same turn number", async () => {
+		try {
+			const task: ClineMessage = { ts: 1, type: "say", say: "task" }
+			const props = {
+				task,
+				messages: [task],
+				mode: "act" as const,
+				chatState: makeChatState(),
+				messageHandlers: { executeButtonAction: vi.fn() } as unknown as MessageHandlers,
+			}
+			mockTurnState.mockReturnValue({ phase: "error", seq: 42 })
+			mockCooldownState.mockReturnValue({ providerRecovery: { taskId: "first", turnSeq: 42, providers: ["groq"] } })
+			let fail!: () => void
+			retryWithProvider.mockImplementationOnce(
+				() =>
+					new Promise<void>((_, reject) => {
+						fail = () => reject(new Error("old task"))
+					}),
+			)
+			const { rerender } = render(<ActionButtons {...props} />)
+			fireEvent.click(screen.getByRole("button", { name: "Retry with groq" }))
+			mockCooldownState.mockReturnValue({ providerRecovery: { taskId: "second", turnSeq: 42, providers: ["gemini"] } })
+			rerender(<ActionButtons {...props} />)
+			expect(screen.queryByRole("status")).not.toBeInTheDocument()
+			retryWithProvider.mockResolvedValueOnce({})
+			await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry with gemini" })))
+			await act(async () => fail())
+			expect(screen.getByRole("status")).toHaveTextContent("Switching to gemini · Model unknown")
+			expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+			expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled()
+			expect(retryWithProvider).toHaveBeenCalledTimes(2)
+			mockTurnState.mockReturnValue({ phase: "streaming", seq: 43 })
+			rerender(<ActionButtons {...props} />)
+			expect(screen.queryByRole("status")).not.toBeInTheDocument()
+		} finally {
+			retryWithProvider.mockReset()
+			mockCooldownState.mockReset()
+			mockTurnState.mockReset()
+		}
+	})
+
+	it("hides another task's backups and reports a cooldown that starts during a retry", async () => {
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+		try {
+			const task: ClineMessage = { ts: 1, type: "say", say: "task" }
+			const props = {
+				task,
+				messages: [task],
+				mode: "act" as const,
+				chatState: makeChatState(),
+				messageHandlers: { executeButtonAction: vi.fn() } as unknown as MessageHandlers,
+			}
+			const currentTaskItem = { id: "current", ts: 1, task: "Test", tokensIn: 0, tokensOut: 0, totalCost: 0 }
+			const providerRecovery: NonNullable<ExtensionState["providerRecovery"]> = {
+				taskId: "current",
+				turnSeq: 22,
+				providers: ["groq", "gemini"],
+			}
+			mockTurnState.mockReturnValue({ phase: "error", seq: 22 })
+			mockCooldownState.mockReturnValue({ currentTaskItem, providerRecovery: { ...providerRecovery, taskId: "other" } })
+			const { rerender } = render(<ActionButtons {...props} />)
+			expect(screen.queryByRole("button", { name: /Retry with/ })).not.toBeInTheDocument()
+			mockCooldownState.mockReturnValue({ currentTaskItem, providerRecovery })
+			rerender(<ActionButtons {...props} />)
+			retryWithProvider.mockRejectedValueOnce(new Error("unavailable"))
+			await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry with groq" })))
+			mockCooldownState.mockReturnValue({ currentTaskItem, providerRecovery, providerRetryAt: { groq: Date.now() + 1750 } })
+			rerender(<ActionButtons {...props} />)
+			expect(screen.getByRole("alert")).toHaveTextContent("groq went on cooldown")
+			expect(screen.getByRole("button", { name: "Retry with gemini" })).toBeEnabled()
+			act(() => vi.advanceTimersByTime(1750))
+			expect(screen.getByRole("alert")).not.toHaveTextContent("cooldown")
+			expect(screen.getByRole("button", { name: "Retry with groq" })).toBeEnabled()
+			expect(retryWithProvider).toHaveBeenCalledOnce()
+		} finally {
+			retryWithProvider.mockReset()
+			mockCooldownState.mockReset()
+			mockTurnState.mockReset()
+			vi.useRealTimers()
 		}
 	})
 

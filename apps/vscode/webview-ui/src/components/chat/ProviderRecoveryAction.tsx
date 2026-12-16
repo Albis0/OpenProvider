@@ -1,9 +1,46 @@
 import type { ApiProvider } from "@shared/api"
+import type { ExtensionState } from "@shared/ExtensionMessage"
 import { type FallbackOption, getFallbackSchedule } from "@shared/provider-failover"
 import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
 import { ChevronDownIcon } from "lucide-react"
 import { useId, useState } from "react"
 import { ProviderCooldown, useCooldownClock } from "./ProviderCooldown"
+
+interface ProviderRetryFeedbackProps {
+	provider: ApiProvider
+	modelId: string
+	failed: boolean
+	recovery: ExtensionState["providerRecovery"]
+	retryAt?: number
+}
+
+/** Keep the clicked choice visible even if backups move, collapse, or disappear during a rebuild. */
+export function ProviderRetryFeedback({ provider, modelId, failed, recovery, retryAt }: ProviderRetryFeedbackProps) {
+	const now = useCooldownClock(failed ? retryAt : undefined)
+	if (!failed) {
+		return (
+			<p className="m-0 break-all text-xs text-description" role="status">
+				Switching to <strong>{provider}</strong> · {modelId ? <code>{modelId}</code> : "Model unknown"}
+			</p>
+		)
+	}
+
+	const available = recovery?.providers.includes(provider)
+	const currentModel = recovery?.modelIds?.[provider] ?? ""
+	let message = `Could not retry with ${provider}. Check Provider Priority and try again.`
+	if (retryAt !== undefined && retryAt > now) {
+		message = `${provider} went on cooldown. Retry after ${new Date(retryAt).toLocaleString()} or choose another provider.`
+	} else if (!available) {
+		message = `Could not resume with ${provider}. Check the latest provider notice or review your settings.`
+	} else if (modelId !== currentModel) {
+		message = `The model changed for ${provider} from ${modelId || "Model unknown"} to ${currentModel || "Model unknown"}. Review it before retrying.`
+	}
+	return (
+		<p className="m-0 break-words text-xs text-error" role="alert">
+			{message}
+		</p>
+	)
+}
 
 interface ProviderRecoveryActionProps {
 	providers: readonly ApiProvider[]
@@ -14,7 +51,6 @@ interface ProviderRecoveryActionProps {
 }
 
 export function ProviderRecoveryAction({ providers, modelIds, retryTimes, disabled, onRetry }: ProviderRecoveryActionProps) {
-	const [failed, setFailed] = useState<{ provider: ApiProvider; modelId: string }>()
 	const [expanded, setExpanded] = useState(false)
 	const listId = useId()
 	const now = useCooldownClock(providers.map((provider) => retryTimes?.[provider] ?? 0))
@@ -57,24 +93,10 @@ export function ProviderRecoveryAction({ providers, modelIds, retryTimes, disabl
 					appearance="secondary"
 					aria-describedby={descriptionId}
 					disabled={disabled}
-					onClick={async () => {
-						setFailed(undefined)
-						try {
-							await onRetry(provider, modelId)
-						} catch {
-							setFailed({ provider, modelId })
-						}
-					}}>
+					onClick={() => void onRetry(provider, modelId)}>
 					Retry with {provider}
 				</VSCodeButton>
 				{model}
-				{failed?.provider === provider && (
-					<p className="m-0 text-xs text-error" role="alert">
-						{failed.modelId !== modelId
-							? "The model changed. Review the new selection before retrying."
-							: "Could not retry with this provider. Check Provider Priority and try again."}
-					</p>
-				)}
 			</div>
 		)
 	}
