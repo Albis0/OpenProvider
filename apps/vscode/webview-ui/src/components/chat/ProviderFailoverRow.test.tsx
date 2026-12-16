@@ -56,6 +56,40 @@ describe("ProviderFailoverRow", () => {
 		expect(screen.getByText("destination-model")).toBeInTheDocument()
 	})
 
+	it.each(["settings", "session"])("shows the approved model and the %s model with a link to API settings", (source) => {
+		render(
+			<ProviderFailoverRow
+				text={JSON.stringify({
+					unavailable: true,
+					summary: "Review the model before retrying.",
+					modelReview: { provider: "groq", source, expected: "approved-model", observed: "changed-model" },
+				})}
+			/>,
+		)
+		expect(screen.getByText("Retry paused · groq")).toBeVisible()
+		expect(screen.getByText("Approved")).toBeVisible()
+		expect(screen.getByText("approved-model")).toBeVisible()
+		expect(screen.getByText(source === "settings" ? "Settings" : "Session")).toBeVisible()
+		expect(screen.getByText("changed-model")).toBeVisible()
+		expect(screen.queryByText("Provider switched")).not.toBeInTheDocument()
+		fireEvent.click(screen.getByRole("button", { name: "Open API Configuration" }))
+		expect(navigateToSettings).toHaveBeenCalledWith("api-config")
+	})
+
+	it("renders an unreported model safely in a saved notice", () => {
+		render(
+			<ProviderFailoverRow
+				text={JSON.stringify({
+					unavailable: true,
+					summary: "Could not verify the model.",
+					modelReview: { provider: "groq", source: "session", expected: "approved-model", observed: { bad: true } },
+				})}
+			/>,
+		)
+		expect(screen.getByText("Model unknown")).toBeVisible()
+		expect(screen.getByText("approved-model")).toBeVisible()
+	})
+
 	it("shows the failed fallback reason and opens Provider Priority", () => {
 		render(<ProviderFailoverRow text={JSON.stringify({ unavailable: true, summary: "Backups were on cooldown." })} />)
 

@@ -479,7 +479,7 @@ describe("SdkFailoverCoordinator", () => {
 			mode: "ask",
 			now: () => 1_000_000,
 			resolveSwitchModel: () => "llama-3.3-70b-versatile",
-			getSessionModelId: vi.fn().mockReturnValueOnce("source-model").mockReturnValue("runtime-backup-model"),
+			getSessionModelId: vi.fn().mockReturnValueOnce("source-model").mockReturnValue("llama-3.3-70b-versatile"),
 		})
 
 		const outcome = await coordinator.handleRateLimit({ ...attempt(), retryAfterMs: 45_000 })
@@ -489,14 +489,80 @@ describe("SdkFailoverCoordinator", () => {
 		expect(question).toContain("nvidia")
 		expect(question).toContain("groq")
 		expect(question).toContain("Model on groq: llama-3.3-70b-versatile")
+		expect(question).toContain("shares this conversation with groq")
 		expect(question).toContain("Cooldown remaining at the time of this prompt · 45s")
 		expect(options).toHaveLength(2)
 		expect(outcome).toEqual({ kind: "switched", to: "groq" })
 		expect(resumeTurn).toHaveBeenCalledTimes(1)
 		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text)).toMatchObject({
 			fromModelId: "source-model",
+			toModelId: "llama-3.3-70b-versatile",
+		})
+	})
+
+	it.each(["different-model", undefined])("pauses an approved switch if the session reports %s", async (reported) => {
+		const { coordinator, resumeTurn, emitMessages } = makeCoordinator({
+			mode: "ask",
+			resolveSwitchModel: () => "approved-model",
+			getSessionModelId: vi.fn().mockReturnValueOnce("source-model").mockReturnValue(reported),
+		})
+		const onResumeFailed = vi.fn()
+		await coordinator.handleRateLimit({ ...attempt(), onResumeFailed })
+		await vi.waitFor(() => expect(onResumeFailed).toHaveBeenCalledOnce())
+		expect(resumeTurn).not.toHaveBeenCalled()
+		expect(emitMessages).toHaveBeenCalledOnce()
+		const notice = JSON.parse(emitMessages.mock.calls[0][0][0].text)
+		expect(notice).toMatchObject({
+			to: "",
+			unavailable: true,
+			modelReview: { provider: "groq", source: "session", expected: "approved-model" },
+		})
+		expect(notice.modelReview.observed).toBe(reported)
+		expect(notice.summary).toContain(reported ? "changed before the retry" : "Could not verify")
+	})
+
+	it("keeps the approved model pending if the session cannot report model IDs", async () => {
+		const { coordinator, resumeTurn, emitMessages } = makeCoordinator({
+			mode: "ask",
+			resolveSwitchModel: () => "approved-model",
+		})
+		await coordinator.handleRateLimit(attempt())
+		await vi.waitFor(() => expect(emitMessages).toHaveBeenCalledOnce())
+		expect(resumeTurn).not.toHaveBeenCalled()
+		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text).modelReview).toEqual({
+			provider: "groq",
+			source: "session",
+			expected: "approved-model",
+		})
+	})
+
+	it("still reports the actual model after an automatic switch", async () => {
+		const { coordinator, resumeTurn, emitMessages } = makeCoordinator({
+			mode: "auto",
+			resolveSwitchModel: () => "configured-model",
+			getSessionModelId: vi.fn().mockReturnValueOnce("source-model").mockReturnValue("runtime-backup-model"),
+		})
+		await coordinator.handleRateLimit(attempt())
+		await vi.waitFor(() => expect(resumeTurn).toHaveBeenCalledOnce())
+		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text)).toMatchObject({
+			fromModelId: "source-model",
 			toModelId: "runtime-backup-model",
 		})
+	})
+
+	it("does not publish a model warning to another task after a stale confirmation", async () => {
+		let current = true
+		const { coordinator, askQuestion, applyApiConfiguration, emitMessages } = makeCoordinator({
+			mode: "ask",
+			resolveSwitchModel: () => (current ? "original" : "replacement"),
+		})
+		askQuestion.mockImplementationOnce(async () => {
+			current = false
+			return "Switch to groq"
+		})
+		expect(await coordinator.handleRateLimit({ ...attempt(), isCurrentTurn: () => current })).toEqual({ kind: "declined" })
+		expect(applyApiConfiguration).not.toHaveBeenCalled()
+		expect(emitMessages).not.toHaveBeenCalled()
 	})
 
 	it("does not show quota cooldown in an overload confirmation", async () => {
@@ -505,6 +571,7 @@ describe("SdkFailoverCoordinator", () => {
 		await coordinator.handleRateLimit({ ...attempt(), kind: "overloaded", retryAfterMs: 45_000 })
 
 		expect(askQuestion).toHaveBeenCalledWith(expect.stringContaining("nvidia is overloaded"), expect.any(Array))
+		expect(askQuestion).toHaveBeenCalledWith(expect.stringContaining("The model on groq is unknown."), expect.any(Array))
 		expect(askQuestion).not.toHaveBeenCalledWith(expect.stringContaining("Cooldown remaining"), expect.any(Array))
 	})
 
@@ -557,7 +624,7 @@ describe("SdkFailoverCoordinator", () => {
 
 	it("does not switch when the approved model changed while the question was open", async () => {
 		let model = "model-at-prompt"
-		const { coordinator, askQuestion, applyApiConfiguration, resumeTurn } = makeCoordinator({
+		const { coordinator, askQuestion, applyApiConfiguration, resumeTurn, emitMessages } = makeCoordinator({
 			mode: "ask",
 			resolveSwitchModel: () => model,
 		})
@@ -569,6 +636,12 @@ describe("SdkFailoverCoordinator", () => {
 		expect(await coordinator.handleRateLimit(attempt())).toEqual({ kind: "declined" })
 		expect(applyApiConfiguration).not.toHaveBeenCalled()
 		expect(resumeTurn).not.toHaveBeenCalled()
+		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text).modelReview).toEqual({
+			provider: "groq",
+			source: "settings",
+			expected: "model-at-prompt",
+			observed: "model-after-prompt",
+		})
 	})
 
 	it("stays put when the user declines", async () => {

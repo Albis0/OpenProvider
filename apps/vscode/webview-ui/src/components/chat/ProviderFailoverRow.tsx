@@ -8,6 +8,7 @@ function parseNotice(text: string): ProviderFailoverNotice {
 	try {
 		const parsed: Partial<ProviderFailoverNotice> = JSON.parse(text)
 		const fromRetryAt = parsed.fromRetryAt
+		const review = parsed.modelReview
 		return {
 			from: typeof parsed.from === "string" ? parsed.from : "",
 			to: typeof parsed.to === "string" ? parsed.to : "",
@@ -17,6 +18,19 @@ function parseNotice(text: string): ProviderFailoverNotice {
 				typeof fromRetryAt === "number" && Number.isFinite(new Date(fromRetryAt).getTime()) ? fromRetryAt : undefined,
 			summary: typeof parsed.summary === "string" ? parsed.summary : text,
 			unavailable: parsed.unavailable === true ? true : undefined,
+			modelReview:
+				parsed.unavailable === true &&
+				!parsed.to &&
+				review &&
+				typeof review.provider === "string" &&
+				(review.source === "settings" || review.source === "session")
+					? {
+							provider: review.provider,
+							source: review.source,
+							expected: typeof review.expected === "string" ? review.expected : undefined,
+							observed: typeof review.observed === "string" ? review.observed : undefined,
+						}
+					: undefined,
 		}
 	} catch {
 		return { from: "", to: "", summary: text }
@@ -25,7 +39,7 @@ function parseNotice(text: string): ProviderFailoverNotice {
 
 export function ProviderFailoverRow({ text }: { text: string }) {
 	const { navigateToSettings, providerRetryAt } = useExtensionState()
-	const { from, to, fromModelId, toModelId, fromRetryAt, summary, unavailable } = parseNotice(text)
+	const { from, to, fromModelId, toModelId, fromRetryAt, summary, unavailable, modelReview } = parseNotice(text)
 	const liveRetryAt = providerRetryAt ? providerRetryAt[toLegacyApiProvider(from)] : fromRetryAt
 	const retryAt = from && to && fromRetryAt !== undefined ? liveRetryAt : undefined
 	const now = useCooldownClock(retryAt)
@@ -35,7 +49,11 @@ export function ProviderFailoverRow({ text }: { text: string }) {
 			<div className="flex items-center gap-2">
 				<TriangleAlertIcon className="size-3 shrink-0 text-warning" />
 				<span className="text-base font-semibold text-foreground">
-					{to ? "Provider switched" : "Provider switch unavailable"}
+					{modelReview
+						? `Retry paused · ${modelReview.provider}`
+						: to
+							? "Provider switched"
+							: "Provider switch unavailable"}
 				</span>
 			</div>
 			{to && (
@@ -60,6 +78,18 @@ export function ProviderFailoverRow({ text }: { text: string }) {
 					<code>{toModelId}</code>
 				</div>
 			)}
+			{modelReview && (
+				<dl className="m-0 mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 pl-5 text-xs">
+					<dt className="text-descriptionForeground">Approved</dt>
+					<dd className="m-0 break-all">
+						<code>{modelReview.expected || "Model unknown"}</code>
+					</dd>
+					<dt className="text-descriptionForeground">{modelReview.source === "session" ? "Session" : "Settings"}</dt>
+					<dd className="m-0 break-all">
+						<code>{modelReview.observed || "Model unknown"}</code>
+					</dd>
+				</dl>
+			)}
 			{summary && <div className="mt-1.5 break-words pl-5 text-sm text-descriptionForeground">{summary}</div>}
 			{retryAt !== undefined && retryAt > now && (
 				<div className="mt-1.5 pl-5">
@@ -70,9 +100,9 @@ export function ProviderFailoverRow({ text }: { text: string }) {
 				<div className="mt-1.5 flex flex-col items-start gap-1 pl-5">
 					<button
 						className="border-none bg-transparent p-0 text-xs text-link hover:underline"
-						onClick={() => navigateToSettings("provider-priority")}
+						onClick={() => navigateToSettings(modelReview ? "api-config" : "provider-priority")}
 						type="button">
-						Open Provider Priority
+						{modelReview ? "Open API Configuration" : "Open Provider Priority"}
 					</button>
 				</div>
 			)}

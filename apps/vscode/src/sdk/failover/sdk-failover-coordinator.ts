@@ -367,7 +367,7 @@ export class SdkFailoverCoordinator {
 
 		let plan = this.planSwitch(next.provider, taskMode, config)
 		if (mode === "ask") {
-			if (!(await this.confirmSwitch(plan, attempt))) {
+			if (!(await this.confirmSwitch(plan, attempt)) || attempt.isCurrentTurn?.() === false) {
 				return { kind: "declined" }
 			}
 			// The task mode, settings, or credentials can change while the prompt is open.
@@ -383,7 +383,12 @@ export class SdkFailoverCoordinator {
 			}
 			const updatedPlan = this.planSwitch(next.provider, taskMode, current)
 			if (updatedPlan.modelId !== plan.modelId) {
-				this.announce(`The fallback model for ${next.provider} changed during confirmation. Retry to review it.`)
+				this.announce(`The fallback model for ${next.provider} changed during confirmation. Retry to review it.`, {
+					provider: next.provider,
+					expected: plan.modelId,
+					observed: updatedPlan.modelId,
+					source: "settings",
+				})
 				return { kind: "declined" }
 			}
 			plan = updatedPlan
@@ -412,14 +417,14 @@ export class SdkFailoverCoordinator {
 	private async confirmSwitch({ provider, modelId }: ProviderSwitchPlan, attempt: FailoverAttempt): Promise<boolean> {
 		const switchAnswer = `Switch to ${provider}`
 		const from = attempt.failedProviderId ?? "The provider"
-		const model = modelId ? `\n\nModel on ${provider}: ${modelId}` : ""
+		const model = modelId ? `Model on ${provider}: ${modelId}` : `The model on ${provider} is unknown.`
 		const retryAt = this.getSourceRetryAt(attempt)
 		const remainingMs = retryAt === undefined ? 0 : retryAt - this.now()
 		const cooldown =
 			remainingMs > 0 ? `\n\nCooldown remaining at the time of this prompt · ${formatCooldownDuration(remainingMs)}` : ""
 
 		const answer = await this.options.askQuestion(
-			`${from} ${describeFailureKind(attempt.kind ?? "rate-limit")}.\n\n${attempt.summary}${cooldown}${model}\n\nChoose “${switchAnswer}” to continue.`,
+			`${from} ${describeFailureKind(attempt.kind ?? "rate-limit")}.\n\n${attempt.summary}${cooldown}\n\n${model}\n\nChoosing “${switchAnswer}” shares this conversation with ${provider} to continue the task.`,
 			[switchAnswer, STAY_ANSWER],
 		)
 
@@ -439,9 +444,9 @@ export class SdkFailoverCoordinator {
 	 * Uses the same banner as a successful switch, with no `to` provider, so the
 	 * two outcomes read as one story rather than two unrelated features.
 	 */
-	private announce(reason: string): void {
+	private announce(reason: string, modelReview?: ProviderFailoverNotice["modelReview"]): void {
 		Logger.log(`[Failover] ${reason}`)
-		const notice: ProviderFailoverNotice = { from: "", to: "", summary: reason, unavailable: true }
+		const notice: ProviderFailoverNotice = { from: "", to: "", summary: reason, unavailable: true, modelReview }
 		this.options.emitMessages([
 			{
 				ts: Date.now(),
@@ -462,6 +467,25 @@ export class SdkFailoverCoordinator {
 			config,
 			modelId: this.options.resolveSwitchModel?.(provider, mode, config) || undefined,
 		}
+	}
+
+	private reviewModel(
+		provider: ApiProvider,
+		mode: Mode,
+		config: ApiConfiguration,
+		expected?: string,
+	): ProviderFailoverNotice["modelReview"] {
+		const selection = this.options.resolveSwitchModel?.(provider, mode, config) || undefined
+		if (selection !== expected) {
+			return { provider, expected, observed: selection, source: "settings" }
+		}
+		if (expected) {
+			const reported = this.options.getSessionModelId?.()
+			if (reported !== expected) {
+				return { provider, expected, observed: reported, source: "session" }
+			}
+		}
+		return undefined
 	}
 
 	private switchTo(
@@ -520,6 +544,7 @@ export class SdkFailoverCoordinator {
 		authorization: SwitchAuthorization,
 	): Promise<boolean> {
 		let failureReason = `Could not resume the request on ${provider}. Select Retry to continue.`
+		let modelReview: ProviderFailoverNotice["modelReview"]
 		try {
 			if (pendingRebuild) {
 				await pendingRebuild
@@ -537,17 +562,15 @@ export class SdkFailoverCoordinator {
 				policy !== "stop" &&
 				this.isEligibleBackup(provider, config)
 			) {
+				if (authorization !== "automatic") {
+					modelReview = this.reviewModel(provider, mode, config, modelId)
+				}
 				if (authorization === "automatic" && policy === "ask") {
 					failureReason = "The switching mode changed to Ask first. Review the selected provider, then select Retry."
-				} else if (
-					authorization !== "automatic" &&
-					((this.options.resolveSwitchModel?.(provider, mode, config) || undefined) !== modelId ||
-						(authorization === "manual" &&
-							modelId &&
-							this.options.getSessionModelId &&
-							this.options.getSessionModelId() !== modelId))
-				) {
-					failureReason = `The fallback model for ${provider} changed before the retry. Review the model, then select Retry.`
+				} else if (modelReview) {
+					failureReason = modelReview.observed
+						? `The fallback model for ${provider} changed before the retry. Review the model, then select Retry.`
+						: `Could not verify the fallback model for ${provider}. Check the model before retrying.`
 				} else if (resume()) {
 					announceSwitch()
 					return true
@@ -556,8 +579,8 @@ export class SdkFailoverCoordinator {
 		} catch (error) {
 			Logger.error(`[Failover] resume on ${provider} failed:`, error)
 		}
-		if ((attempt.onResumeFailed || authorization === "manual") && attempt.isCurrentTurn?.() !== false) {
-			this.announce(failureReason)
+		if ((attempt.onResumeFailed || authorization === "manual" || modelReview) && attempt.isCurrentTurn?.() !== false) {
+			this.announce(failureReason, modelReview)
 			attempt.onResumeFailed?.()
 		}
 		return false

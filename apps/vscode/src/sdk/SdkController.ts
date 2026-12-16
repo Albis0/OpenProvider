@@ -1120,7 +1120,7 @@ export class Controller {
 		return providerId && providerId !== "unknown" ? providerId : undefined
 	}
 
-	private getSessionModelId(sessionId?: string): string | undefined {
+	private getSessionModelId(sessionId?: string, source: "reported" | "bestEffort" = "reported"): string | undefined {
 		const activeSession = this.sessions.getActiveSession()
 		if (sessionId && activeSession?.sessionId !== sessionId) {
 			return undefined
@@ -1128,7 +1128,8 @@ export class Controller {
 		const modelId =
 			activeSession?.startResult?.runtimeConfig?.modelId?.trim() ||
 			activeSession?.startResult?.manifest?.model?.trim() ||
-			activeSession?.startConfig?.modelId?.trim()
+			// A requested model can help diagnose a failure, but cannot verify a switch.
+			(source === "bestEffort" ? activeSession?.startConfig?.modelId?.trim() : undefined)
 		return modelId && modelId !== "unknown" ? modelId : undefined
 	}
 
@@ -1152,7 +1153,7 @@ export class Controller {
 		}
 
 		const provider = event.providerId ?? this.getSessionProviderId(event.sessionId) ?? "unknown"
-		const model = event.modelId ?? this.getSessionModelId(event.sessionId) ?? this.getTaskModelId() ?? "unknown"
+		const model = event.modelId ?? this.getSessionModelId(event.sessionId, "bestEffort") ?? this.getTaskModelId() ?? "unknown"
 		const clineError = ClineError.transform(event.error, model, provider)
 
 		telemetryService.captureProviderApiError({

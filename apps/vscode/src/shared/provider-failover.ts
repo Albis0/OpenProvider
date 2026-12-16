@@ -52,4 +52,10 @@ export interface ProviderFailoverNotice {
 	fromRetryAt?: number
 	summary: string
 	unavailable?: true
+	modelReview?: {
+		provider: string
+		expected?: string
+		observed?: string
+		source: "settings" | "session"
+	}
 }
