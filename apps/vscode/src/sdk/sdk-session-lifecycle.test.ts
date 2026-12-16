@@ -433,6 +433,73 @@ describe("SdkSessionLifecycle", () => {
 		expect(lifecycle.getActiveSession()?.isRunning).toBe(false)
 	})
 
+	it("does not replace the active session for a resume cancelled before startup", async () => {
+		const sdkHost = makeSdkHost()
+		mockCreateSessionHost.mockResolvedValueOnce(sdkHost)
+		const lifecycle = makeLifecycle()
+		await lifecycle.startNewSession({} as StartInput)
+		const active = lifecycle.getActiveSession()
+		const controller = new AbortController()
+		controller.abort()
+		await expect(lifecycle.startNewSession({} as StartInput, controller.signal)).rejects.toMatchObject({ name: "AbortError" })
+		expect(lifecycle.getActiveSession()).toBe(active)
+		expect(sdkHost.stop).not.toHaveBeenCalled()
+	})
+
+	it("stops a cancelled startup before allowing a retry with the same id", async () => {
+		let finishStart!: (value: { sessionId: string }) => void
+		let finishStop!: () => void
+		const start = vi
+			.fn()
+			.mockReturnValueOnce(
+				new Promise((resolve) => {
+					finishStart = resolve
+				}),
+			)
+			.mockResolvedValue({ sessionId: "task-1" })
+		const stop = vi.fn().mockReturnValueOnce(
+			new Promise<void>((resolve) => {
+				finishStop = resolve
+			}),
+		)
+		const sdkHost = makeSdkHost({ start, stop })
+		mockCreateSessionHost.mockResolvedValueOnce(sdkHost)
+		const lifecycle = makeLifecycle()
+		const input = { config: { sessionId: "task-1" } } as unknown as StartInput
+		const controller = new AbortController()
+		const cancelled = lifecycle.startNewSession(input, controller.signal)
+		await vi.waitFor(() => expect(start).toHaveBeenCalledOnce())
+		controller.abort()
+		const retry = lifecycle.startNewSession(input)
+		finishStart({ sessionId: "task-1" })
+		await expect(cancelled).rejects.toMatchObject({ name: "AbortError" })
+		expect(stop).toHaveBeenCalledWith("task-1")
+		expect(lifecycle.getActiveSession()).toBeUndefined()
+		expect(start).toHaveBeenCalledOnce()
+		finishStop()
+		await retry
+		expect(start).toHaveBeenCalledTimes(2)
+		expect(lifecycle.getActiveSession()?.sessionId).toBe("task-1")
+	})
+
+	it("ignores late send failures after cancel and expires the abort guard on the next turn", async () => {
+		const onSendError = vi.fn()
+		const onQueueError = vi.fn()
+		const sdkHost = makeSdkHost({ send: vi.fn().mockRejectedValue(new Error("late failure")) })
+		mockCreateSessionHost.mockResolvedValueOnce(sdkHost)
+		const lifecycle = makeLifecycle({ onSendError, onQueueError })
+		await lifecycle.startNewSession({} as StartInput)
+		lifecycle.fireAndForgetSend(sdkHost as unknown as SendHost, "session-123", "first")
+		lifecycle.fireAndForgetSend(sdkHost as unknown as SendHost, "session-123", "second", undefined, undefined, "queue")
+		const stillCancelled = lifecycle.invalidateTurn()
+		await new Promise((resolve) => setTimeout(resolve, 0))
+		expect(onSendError).not.toHaveBeenCalled()
+		expect(onQueueError).not.toHaveBeenCalled()
+		expect(stillCancelled()).toBe(true)
+		lifecycle.beginTurn("session-123")
+		expect(stillCancelled()).toBe(false)
+	})
+
 	it("waits for a fire-and-forget stop before resuming the same sessionId", async () => {
 		let resolveStop: () => void = () => {}
 		const stop = vi.fn(

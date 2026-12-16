@@ -42,9 +42,18 @@ export interface SdkFollowupCoordinatorOptions {
 
 export class SdkFollowupCoordinator {
 	// Only serialize preparation through dispatch. Approval answers must bypass this wait.
-	private readonly submissions = new WeakMap<TaskProxy, Promise<void>>()
+	private submissions = new WeakMap<TaskProxy, Promise<void>>()
+	private preparation = new AbortController()
 
 	constructor(private readonly options: SdkFollowupCoordinatorOptions) {}
+
+	/** SDK abort only covers messages that have already reached the host. */
+	cancelPending(): void {
+		this.preparation.abort()
+		this.preparation = new AbortController()
+		// A new submission must not wait on a cancelled file read.
+		this.submissions = new WeakMap()
+	}
 
 	async askResponse(
 		prompt?: string,
@@ -62,11 +71,23 @@ export class SdkFollowupCoordinator {
 		}
 
 		const task = this.options.getTask()
+		const { signal } = this.preparation
+		const submit = async () => {
+			if (signal.aborted || this.options.getTask() !== task) {
+				return
+			}
+			try {
+				await this.sendFollowup(signal, task, prompt, images, files, turnPhaseAtSubmit)
+			} catch (error) {
+				if (!signal.aborted) {
+					throw error
+				}
+			}
+		}
 		if (!task) {
-			return this.sendFollowup(task, prompt, images, files, turnPhaseAtSubmit)
+			return submit()
 		}
 		const previous = this.submissions.get(task)
-		const submit = () => this.sendFollowup(task, prompt, images, files, turnPhaseAtSubmit)
 		const pending = previous ? previous.then(submit, submit) : submit()
 		this.submissions.set(task, pending)
 		try {
@@ -79,15 +100,13 @@ export class SdkFollowupCoordinator {
 	}
 
 	private async sendFollowup(
+		signal: AbortSignal,
 		task: TaskProxy | undefined,
 		prompt?: string,
 		images?: string[],
 		files?: string[],
 		turnPhaseAtSubmit?: TurnPhase,
 	): Promise<void> {
-		if (this.options.getTask() !== task) {
-			return
-		}
 		let activeSession = this.options.sessions.getActiveSession()
 		const submittedDuringActiveTurn = turnPhaseAtSubmit === "streaming" || turnPhaseAtSubmit === "awaiting_approval"
 		const isActiveTurnInProgress = () => !!activeSession && (activeSession.isRunning || submittedDuringActiveTurn)
@@ -95,13 +114,13 @@ export class SdkFollowupCoordinator {
 			// Rebuilds replace the active session. Wait before choosing the host so
 			// this follow-up cannot be sent to the session being replaced.
 			await this.options.waitForPendingRebuilds()
-			if (this.options.getTask() !== task) {
+			if (signal.aborted || this.options.getTask() !== task) {
 				return
 			}
 			activeSession = this.options.sessions.getActiveSession()
 		}
 		if (!isActiveTurnInProgress() && task) {
-			await this.tryResumeSessionFromTask(task.taskId, prompt, images, files)
+			await this.tryResumeSessionFromTask(signal, task.taskId, prompt, images, files)
 			return
 		}
 
@@ -119,7 +138,7 @@ export class SdkFollowupCoordinator {
 		}
 
 		const resolvedPrompt = prompt ? await this.options.resolveContextMentions(prompt) : ""
-		if (this.options.getTask() !== task || this.options.sessions.getActiveSession() !== activeSession) {
+		if (signal.aborted || this.options.getTask() !== task || this.options.sessions.getActiveSession() !== activeSession) {
 			return
 		}
 		if (!shouldQueue) {
@@ -130,15 +149,21 @@ export class SdkFollowupCoordinator {
 		this.options.sessions.fireAndForgetSend(sdkHost, sessionId, resolvedPrompt, images, files, delivery)
 	}
 
-	private async tryResumeSessionFromTask(taskId: string, prompt?: string, images?: string[], files?: string[]): Promise<void> {
+	private async tryResumeSessionFromTask(
+		signal: AbortSignal,
+		taskId: string,
+		prompt?: string,
+		images?: string[],
+		files?: string[],
+	): Promise<void> {
 		const task = this.options.getTask()
 		try {
-			await this.resumeSessionFromTask(taskId, prompt, images, files)
+			await this.resumeSessionFromTask(signal, taskId, prompt, images, files)
 		} catch (error) {
-			Logger.error("[SdkController] Failed to resume session from task:", error)
-			if (this.options.getTask() !== task) {
+			if (signal.aborted || this.options.getTask() !== task) {
 				return
 			}
+			Logger.error("[SdkController] Failed to resume session from task:", error)
 
 			const errorMsg = error instanceof Error ? error.message : String(error)
 			const isClineAuth =
@@ -168,12 +193,19 @@ export class SdkFollowupCoordinator {
 		}
 	}
 
-	private async resumeSessionFromTask(taskId: string, prompt?: string, images?: string[], files?: string[]): Promise<void> {
+	private async resumeSessionFromTask(
+		signal: AbortSignal,
+		taskId: string,
+		prompt?: string,
+		images?: string[],
+		files?: string[],
+	): Promise<void> {
 		Logger.log(`[SdkController] Resuming session from task: ${taskId}`)
 
 		const task = this.options.getTask()
 		const active = this.options.sessions.getActiveSession()
 		const historyItem = await this.options.taskHistory.findHistoryItem(taskId)
+		signal.throwIfAborted()
 		const live = sessionWorkspace(active?.sessionId === taskId ? active.startResult : undefined)
 		const workspace = await resolveTaskWorkspace(
 			{
@@ -183,20 +215,23 @@ export class SdkFollowupCoordinator {
 			this.options.getWorkspaceRoot,
 		)
 
+		signal.throwIfAborted()
 		const modeValue = this.options.stateManager.getGlobalSettingsKey("mode")
 		const mode: Mode = modeValue === "plan" || modeValue === "act" ? modeValue : "act"
 		const config = await this.options.sessionConfigBuilder.build({ ...workspace, mode })
+		signal.throwIfAborted()
 		config.sessionId = taskId
 
 		const isLegacyTask = historyItem?.isLegacy ?? (await this.options.taskHistory.isLegacyTask(taskId))
 		const persistedInitialMessages = await this.options.taskHistory.readResumeMessages(taskId, isLegacyTask)
+		signal.throwIfAborted()
 		const initialMessages = isLegacyTask
 			? await this.options.taskHistory.getLegacyResumeInitialMessages(taskId, persistedInitialMessages)
 			: persistedInitialMessages
 
 		Logger.log(`[SdkController] Resuming with ${initialMessages?.length ?? 0} initial messages`)
 
-		if (this.options.getTask() !== task || this.options.sessions.getActiveSession() !== active) {
+		if (signal.aborted || this.options.getTask() !== task || this.options.sessions.getActiveSession() !== active) {
 			return
 		}
 		ensureConversationHistory(task, taskId, initialMessages)
@@ -210,17 +245,20 @@ export class SdkFollowupCoordinator {
 			effectivePrompt,
 			workspace.workspaceRoot || workspace.cwd,
 		)
-		if (this.options.getTask() !== task || this.options.sessions.getActiveSession() !== active) {
+		if (signal.aborted || this.options.getTask() !== task || this.options.sessions.getActiveSession() !== active) {
 			return
 		}
-		const { startResult, sdkHost } = await this.options.sessions.startNewSession({
-			config,
-			interactive: true,
-			...(initialMessages ? { initialMessages: initialMessages as SdkInitialMessages } : {}),
-			...(historyItem ? { sessionMetadata: historyItemToSessionMetadata(historyItem, config.modelId) } : {}),
-		})
+		const { startResult, sdkHost } = await this.options.sessions.startNewSession(
+			{
+				config,
+				interactive: true,
+				...(initialMessages ? { initialMessages: initialMessages as SdkInitialMessages } : {}),
+				...(historyItem ? { sessionMetadata: historyItemToSessionMetadata(historyItem, config.modelId) } : {}),
+			},
+			signal,
+		)
 
-		if (this.options.getTask() !== task) {
+		if (signal.aborted || this.options.getTask() !== task) {
 			return
 		}
 		if (task && task.taskId !== startResult.sessionId) {
@@ -234,7 +272,7 @@ export class SdkFollowupCoordinator {
 			await this.options.taskHistory
 				.updateTaskHistoryItem({ ...historyItem, ts: Date.now(), modelId: config.modelId })
 				.catch((error) => Logger.warn("[SdkController] Failed to refresh resumed task metadata:", error))
-			if (this.options.getTask() !== task || this.options.sessions.getActiveSession() !== resumed) {
+			if (signal.aborted || this.options.getTask() !== task || this.options.sessions.getActiveSession() !== resumed) {
 				return
 			}
 		}

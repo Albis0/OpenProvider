@@ -139,6 +139,52 @@ describe("SdkFollowupCoordinator", () => {
 		expect(options.sessions.fireAndForgetSend.mock.calls[0][2]).toBe("resolved: new")
 	})
 
+	it("drops a cancelled file lookup and its waiting sibling without delaying the next message", async () => {
+		const activeSession = makeActiveSession({ isRunning: true })
+		const { coordinator, options } = makeCoordinator({ activeSession, task: makeTask("session-123") })
+		let release!: (value: string) => void
+		options.resolveContextMentions.mockReturnValueOnce(
+			new Promise<string>((resolve) => {
+				release = resolve
+			}),
+		)
+		const first = coordinator.askResponse("read @file")
+		const waiting = coordinator.askResponse("test")
+		coordinator.cancelPending()
+		await coordinator.askResponse("new")
+		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledOnce()
+		release("old contents")
+		await Promise.all([first, waiting])
+		expect(options.resolveContextMentions).toHaveBeenCalledTimes(2)
+		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledOnce()
+		expect(options.sessions.fireAndForgetSend.mock.calls[0][2]).toBe("resolved: new")
+	})
+
+	it("stops a cancelled history resume before starting a session", async () => {
+		const { coordinator, options } = makeCoordinator({ task: makeTask("task-1") })
+		options.resolveContextMentions.mockImplementationOnce(async () => {
+			coordinator.cancelPending()
+			return "cancelled"
+		})
+		await coordinator.askResponse("read @file")
+		expect(options.resolveContextMentions).toHaveBeenCalledOnce()
+		expect(options.sessions.startNewSession).not.toHaveBeenCalled()
+		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
+		expect(options.onResumeFailed).not.toHaveBeenCalled()
+	})
+
+	it("suppresses a history read error after cancellation", async () => {
+		const { coordinator, options } = makeCoordinator({ task: makeTask("task-1") })
+		options.taskHistory.readResumeMessages.mockImplementationOnce(async () => {
+			coordinator.cancelPending()
+			throw new Error("late read failure")
+		})
+		await coordinator.askResponse("continue")
+		expect(options.taskHistory.readResumeMessages).toHaveBeenCalledOnce()
+		expect(options.messages.emitSessionEvents).not.toHaveBeenCalled()
+		expect(options.onResumeFailed).not.toHaveBeenCalled()
+	})
+
 	it("continues with later submissions when a context lookup fails", async () => {
 		const activeSession = makeActiveSession({ isRunning: true })
 		const { coordinator, options } = makeCoordinator({ activeSession, task: makeTask("session-123") })
@@ -338,15 +384,18 @@ describe("SdkFollowupCoordinator", () => {
 
 		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/task-cwd", mode: "act" })
 		expect(options.taskHistory.readResumeMessages).toHaveBeenCalledWith("task-1", false)
-		expect(options.sessions.startNewSession).toHaveBeenCalledWith({
-			config: expect.objectContaining({ sessionId: "task-1" }),
-			interactive: true,
-			initialMessages: [{ role: "user", content: "hello" }],
-			sessionMetadata: expect.objectContaining({
-				title: "Original task",
-				modelId: "model",
-			}),
-		})
+		expect(options.sessions.startNewSession).toHaveBeenCalledWith(
+			{
+				config: expect.objectContaining({ sessionId: "task-1" }),
+				interactive: true,
+				initialMessages: [{ role: "user", content: "hello" }],
+				sessionMetadata: expect.objectContaining({
+					title: "Original task",
+					modelId: "model",
+				}),
+			},
+			expect.any(AbortSignal),
+		)
 		expect(options.taskHistory.updateTaskHistoryItem).toHaveBeenCalledWith(
 			expect.objectContaining({ id: "task-1", modelId: "model" }),
 		)
@@ -469,6 +518,7 @@ describe("SdkFollowupCoordinator", () => {
 					{ role: "user", content: "warning" },
 				],
 			}),
+			expect.any(AbortSignal),
 		)
 	})
 

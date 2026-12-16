@@ -121,6 +121,10 @@ export class SdkSessionEventCoordinator {
 			})
 		}
 
+		// Abort can race a prompt that was already drained from the SDK queue.
+		if (event.type === "pending_prompt_submitted" && this.options.getTurnPhase?.() === "resumable") {
+			return
+		}
 		const result = this.translateSessionEvent(event, this.options.messageTranslatorState)
 		if (
 			result.turnComplete &&
@@ -134,7 +138,10 @@ export class SdkSessionEventCoordinator {
 			this.options.onProviderTurnCompleted?.(activeSession.sessionId)
 		}
 		const agentFailure = this.getAgentFailureTelemetry(event)
-		if (agentFailure && !this.options.messageTranslatorState.isSuppressedToolApprovalDenial(agentFailure.error)) {
+		if (agentFailure && this.options.getTurnPhase?.() === "resumable") {
+			// Keep usage accounting below, but do not retry a turn the user stopped.
+			result.messages = []
+		} else if (agentFailure && !this.options.messageTranslatorState.isSuppressedToolApprovalDenial(agentFailure.error)) {
 			this.options.captureProviderApiError?.({
 				sessionId: agentFailure.sessionId,
 				error: agentFailure.error,

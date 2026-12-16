@@ -213,6 +213,18 @@ describe("SdkSessionEventCoordinator", () => {
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
 	})
 
+	it("ignores a queued prompt submitted after cancellation", async () => {
+		const { coordinator, options } = makeCoordinator({ getTurnPhase: () => "resumable" })
+		await coordinator.handleSessionEvent({
+			type: "pending_prompt_submitted",
+			payload: { sessionId: "session-123", id: "p", prompt: "old", delivery: "queue", attachmentCount: 0 },
+		} as CoreSessionEvent)
+		expect(options.sessions.beginTurn).not.toHaveBeenCalled()
+		expect(options.sessions.setRunning).not.toHaveBeenCalled()
+		expect(options.setTurnPhase).not.toHaveBeenCalled()
+		expect(options.translateSessionEvent).not.toHaveBeenCalled()
+	})
+
 	it("does NOT override the phase on a turn-complete straggler from an already-cancelled session", async () => {
 		// After cancelTask sets phase "resumable" and aborts, the SDK may still emit a trailing
 		// done/turnComplete. Because the session is no longer running, this straggler must NOT
@@ -560,6 +572,20 @@ describe("SdkSessionEventCoordinator", () => {
 				expect(options.setTurnPhase).not.toHaveBeenCalled()
 				expect(options.messages.appendAndEmit).not.toHaveBeenCalled()
 			}
+		})
+
+		it("does not switch providers for a late error after cancellation", async () => {
+			const handleProviderFailure = vi.fn().mockResolvedValue(true)
+			const { coordinator, options } = makeCoordinator({
+				getTurnPhase: () => "resumable",
+				handleProviderFailure,
+				translation: { messages: failureMessages(RATE_LIMIT), sessionEnded: false, turnComplete: true },
+			})
+			await coordinator.handleSessionEvent(errorEvent)
+			expect(handleProviderFailure).not.toHaveBeenCalled()
+			expect(options.captureProviderApiError).not.toHaveBeenCalled()
+			expect(options.messages.appendAndEmit).not.toHaveBeenCalled()
+			expect(options.setTurnPhase).not.toHaveBeenCalled()
 		})
 
 		it("surfaces the error when failover throws", async () => {

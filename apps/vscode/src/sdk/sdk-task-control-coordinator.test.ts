@@ -23,6 +23,7 @@ describe("SdkTaskControlCoordinator", () => {
 		await coordinator.cancelTask()
 
 		expect(options.interactions.clearPending).toHaveBeenCalledWith("Task cancelled")
+		expect(options.cancelPendingFollowups).toHaveBeenCalledOnce()
 		expect(activeSession.sdkHost.abort).toHaveBeenCalledWith("session-123")
 		expect(options.sessions.setRunning).toHaveBeenCalledWith(false)
 		expect(options.messages.appendAndEmit).toHaveBeenCalledWith(
@@ -48,6 +49,32 @@ describe("SdkTaskControlCoordinator", () => {
 		expect(order).toEqual(["fence", "abort"])
 	})
 
+	it("cancels a history resume before a session exists and refreshes the footer", async () => {
+		const { coordinator, options } = makeCoordinator({ task: makeTask("history") })
+		await coordinator.cancelTask()
+		expect(options.cancelPendingFollowups).toHaveBeenCalledOnce()
+		expect(options.raiseCancelFence).toHaveBeenCalledOnce()
+		expect(options.messages.appendAndEmit).not.toHaveBeenCalled()
+		expect(options.postStateToWebview).toHaveBeenCalledOnce()
+	})
+
+	it.each(["turn", "task"])("ignores a late abort after a new %s takes over", async (replacement) => {
+		const activeSession = makeActiveSession()
+		const { coordinator, options, state } = makeCoordinator({ activeSession, task: makeTask("old") })
+		let current = true
+		options.sessions.invalidateTurn.mockReturnValue(() => current)
+		const cancelling = coordinator.cancelTask()
+		if (replacement === "turn") {
+			current = false
+		} else {
+			state.task = makeTask("new")
+		}
+		await cancelling
+		expect(options.sessions.setRunning).not.toHaveBeenCalled()
+		expect(options.messages.appendAndEmit).not.toHaveBeenCalled()
+		expect(options.postStateToWebview).not.toHaveBeenCalled()
+	})
+
 	it("clears the active session and task proxy without writing classic UI message persistence", async () => {
 		const activeSession = makeActiveSession()
 		const task = makeTask("task-1", [{ ts: 1, type: "say", say: "text", text: "hi", partial: true }])
@@ -56,6 +83,7 @@ describe("SdkTaskControlCoordinator", () => {
 		await coordinator.clearTask()
 
 		expect(options.interactions.clearPending).toHaveBeenCalledWith("Task cleared")
+		expect(options.cancelPendingFollowups).toHaveBeenCalledOnce()
 		expect(options.sessions.endActiveSession).toHaveBeenCalledWith("clearTask")
 		expect(options.messages.finalizeMessagesForSave).not.toHaveBeenCalled()
 		expect(options.messages.cancelPendingSave).toHaveBeenCalledOnce()
@@ -82,6 +110,7 @@ describe("SdkTaskControlCoordinator", () => {
 
 		expect(options.taskHistory.findHistoryItem).toHaveBeenCalledWith("task-1")
 		expect(options.sessions.endActiveSession).toHaveBeenCalledWith("showTaskWithId")
+		expect(options.cancelPendingFollowups).toHaveBeenCalledOnce()
 		expect(existingTask.messageStateHandler.clear).toHaveBeenCalledOnce()
 		expect(options.resetMessageTranslator).toHaveBeenCalledOnce()
 		expect(state.task?.taskId).toBe("task-1")
@@ -121,6 +150,7 @@ describe("SdkTaskControlCoordinator", () => {
 
 		await coordinator.showTaskWithId("missing-task")
 
+		expect(options.cancelPendingFollowups).not.toHaveBeenCalled()
 		expect(options.setTask).not.toHaveBeenCalled()
 		expect(options.taskHistory.getClineMessages).not.toHaveBeenCalled()
 	})
@@ -175,6 +205,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 	const options = {
 		sessions: {
 			getActiveSession: vi.fn(() => input.activeSession),
+			invalidateTurn: vi.fn(() => () => true),
 			endActiveSession: vi.fn().mockResolvedValue(input.activeSession),
 			setRunning: vi.fn(),
 		},
@@ -216,12 +247,14 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 			state.task = task as ReturnType<typeof makeTask> | undefined
 		}),
 		onAskResponse: vi.fn().mockResolvedValue(undefined),
+		cancelPendingFollowups: vi.fn(),
 		resetMessageTranslator: vi.fn(),
 		raiseCancelFence: vi.fn(),
 		postStateToWebview: vi.fn().mockResolvedValue(undefined),
 	} as unknown as SdkTaskControlCoordinatorOptions & {
 		sessions: SdkTaskControlCoordinatorOptions["sessions"] & {
 			getActiveSession: ReturnType<typeof vi.fn>
+			invalidateTurn: ReturnType<typeof vi.fn>
 			endActiveSession: ReturnType<typeof vi.fn>
 			setRunning: ReturnType<typeof vi.fn>
 		}

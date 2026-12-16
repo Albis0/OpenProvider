@@ -71,6 +71,9 @@ export class SdkSessionLifecycle {
 	 * sequencing the CLI uses.
 	 */
 	private readonly pendingStops = new Map<string, Promise<void>>()
+	// A cancelled resume can still be inside host.start(). A retry with that id
+	// must wait until its predecessor has registered the corresponding stop.
+	private readonly pendingStarts = new Map<string, Promise<unknown>>()
 
 	constructor(private readonly options: SdkSessionLifecycleOptions) {}
 
@@ -134,7 +137,30 @@ export class SdkSessionLifecycle {
 
 	async startNewSession(
 		startInput: Parameters<VscodeSessionHost["start"]>[0],
+		signal?: AbortSignal,
 	): Promise<{ startResult: StartSessionResult; sdkHost: SdkSessionHost }> {
+		const id = startInput.config?.sessionId?.trim()
+		if (!id) {
+			return this.startSession(startInput, signal)
+		}
+		const previous = this.pendingStarts.get(id)
+		const start = () => this.startSession(startInput, signal)
+		const pending = previous ? previous.then(start, start) : start()
+		this.pendingStarts.set(id, pending)
+		try {
+			return await pending
+		} finally {
+			if (this.pendingStarts.get(id) === pending) {
+				this.pendingStarts.delete(id)
+			}
+		}
+	}
+
+	private async startSession(
+		startInput: Parameters<VscodeSessionHost["start"]>[0],
+		signal?: AbortSignal,
+	): Promise<{ startResult: StartSessionResult; sdkHost: SdkSessionHost }> {
+		signal?.throwIfAborted()
 		if (this.activeSession) {
 			await this.endActiveSession("startNewSession")
 		}
@@ -148,15 +174,23 @@ export class SdkSessionLifecycle {
 			await pendingStop
 		}
 
+		signal?.throwIfAborted()
 		const autoApprovalSettings = StateManager.get().getGlobalSettingsKey("autoApprovalSettings")
 		const toolPolicies = autoApprovalSettings ? buildToolPolicies(autoApprovalSettings, this.options.mcpHub) : undefined
 
 		const sdkHost = await this.getOrCreateSharedHost()
 
+		signal?.throwIfAborted()
 		const startResult = await sdkHost.start({
 			...startInput,
 			...(toolPolicies ? { toolPolicies } : {}),
 		})
+		if (signal?.aborted) {
+			if (this.activeSession?.sessionId !== startResult.sessionId) {
+				void this.trackSessionStop(sdkHost, startResult.sessionId, "cancelledResume")
+			}
+			signal.throwIfAborted()
+		}
 		this.activeSession = {
 			sessionId: startResult.sessionId,
 			startConfig: startInput.config
@@ -368,6 +402,13 @@ export class SdkSessionLifecycle {
 		this.options.onSendStart?.(sessionId)
 	}
 
+	/** Ignore late send results and let the caller check whether abort still owns the turn. */
+	invalidateTurn(): () => boolean {
+		const session = this.activeSession
+		const sequence = ++this.turnSequence
+		return () => this.activeSession === session && this.turnSequence === sequence
+	}
+
 	fireAndForgetSend(
 		sdkHost: SdkSessionHost,
 		sessionId: string,
@@ -424,7 +465,7 @@ export class SdkSessionLifecycle {
 				}
 				if (delivery) {
 					Logger.error("[SdkController] Failed to queue follow-up:", error)
-					if (this.activeSession === sessionAtSend) {
+					if (!isSuperseded("queue failure")) {
 						this.options.onQueueError?.(sessionId)
 					}
 					return

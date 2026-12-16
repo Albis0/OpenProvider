@@ -14,6 +14,7 @@ export interface SdkTaskControlCoordinatorOptions {
 	getTask: () => TaskProxy | undefined
 	setTask: (task: TaskProxy | undefined) => void
 	onAskResponse: (text?: string, images?: string[], files?: string[]) => Promise<void>
+	cancelPendingFollowups: () => void
 	resetMessageTranslator: () => void
 	postStateToWebview: () => Promise<void>
 	/**
@@ -29,22 +30,22 @@ export class SdkTaskControlCoordinator {
 	constructor(private readonly options: SdkTaskControlCoordinatorOptions) {}
 
 	async cancelTask(): Promise<void> {
+		this.options.cancelPendingFollowups()
 		this.options.interactions.clearPending("Task cancelled")
 
+		const task = this.options.getTask()
 		const activeSession = this.options.sessions.getActiveSession()
+		this.options.raiseCancelFence?.()
 		if (!activeSession) {
-			Logger.warn("[SdkController] cancelTask: No active session")
+			// History resumes may still be preparing the prompt or starting the host.
+			if (task) {
+				await this.options.postStateToWebview()
+			}
 			return
 		}
 
 		const { sdkHost, sessionId } = activeSession
-
-		// FENCE FIRST: raise the cancel fence synchronously BEFORE awaiting the abort. Any event
-		// the SDK emits after this point carries the old epoch (dropped by the webview) and is
-		// marked cancelled (display suppressed by the session-event coordinator; usage still
-		// accounted). Order matters — aborting first would leave a window where a straggler gets
-		// the new epoch.
-		this.options.raiseCancelFence?.()
+		const stillCancelled = this.options.sessions.invalidateTurn()
 
 		try {
 			await sdkHost.abort(sessionId)
@@ -56,6 +57,9 @@ export class SdkTaskControlCoordinator {
 			}
 		}
 
+		if (!stillCancelled() || this.options.getTask() !== task) {
+			return
+		}
 		this.options.sessions.setRunning(false)
 
 		const resumeMessage: ClineMessage = {
@@ -72,6 +76,7 @@ export class SdkTaskControlCoordinator {
 	}
 
 	async clearTask(): Promise<void> {
+		this.options.cancelPendingFollowups()
 		this.options.interactions.clearPending("Task cleared")
 
 		await this.options.sessions.endActiveSession("clearTask")
@@ -98,6 +103,7 @@ export class SdkTaskControlCoordinator {
 				}
 			}
 
+			this.options.cancelPendingFollowups()
 			await this.options.sessions.endActiveSession("showTaskWithId")
 
 			const currentTask = this.options.getTask()

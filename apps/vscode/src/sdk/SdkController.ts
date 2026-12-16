@@ -614,11 +614,11 @@ export class Controller {
 				this.task = task
 			},
 			onAskResponse: (text, images, files) => this.askResponse(text, images, files),
+			cancelPendingFollowups: () => this.followups.cancelPending(),
 			resetMessageTranslator: () => this.resetMessageTranslatorAndFence(),
-			// Bump the epoch synchronously before abort so straggler events from the cancelled
-			// turn carry the old epoch and are dropped by the webview. The resumable phase is set
-			// in SdkController.cancelTask before this runs.
+			// Also covers cancellations issued by the proxy of a task opened from history.
 			raiseCancelFence: () => {
+				this.turnStateTracker.set("resumable")
 				this.messageTranslatorState.clearApprovedToolMessageTs()
 				this.messageTranslatorState.getMinter().bumpEpoch()
 			},
@@ -1331,10 +1331,6 @@ export class Controller {
 	}
 
 	async cancelTask(): Promise<void> {
-		// Fence first: mark resumable before aborting so any straggler events from the aborted
-		// turn land on the wrong side of the UI mode. (Full fence-before-abort epoch bump lands
-		// in S6; this sets the authoritative phase now.)
-		this.turnStateTracker.set("resumable")
 		await this.taskControl.cancelTask()
 	}
 
