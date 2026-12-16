@@ -106,10 +106,13 @@ describe("SdkTaskControlCoordinator", () => {
 			clineMessages: sdkClineMessages,
 		})
 
-		await coordinator.showTaskWithId("task-1")
+		await expect(coordinator.showTaskWithId("task-1")).resolves.toMatchObject({ id: "task-1" })
 
 		expect(options.taskHistory.findHistoryItem).toHaveBeenCalledWith("task-1")
 		expect(options.sessions.endActiveSession).toHaveBeenCalledWith("showTaskWithId")
+		expect(options.interactions.clearPending).toHaveBeenCalledWith("Switched tasks")
+		expect(options.messages.cancelPendingSave).toHaveBeenCalledOnce()
+		expect(options.setHistoryPhase).toHaveBeenCalledWith("completed")
 		expect(options.cancelPendingFollowups).toHaveBeenCalledOnce()
 		expect(existingTask.messageStateHandler.clear).toHaveBeenCalledOnce()
 		expect(options.resetMessageTranslator).toHaveBeenCalledOnce()
@@ -133,7 +136,8 @@ describe("SdkTaskControlCoordinator", () => {
 
 		await coordinator.showTaskWithId("legacy-task")
 
-		expect(options.taskHistory.isLegacyTask).toHaveBeenCalledWith("legacy-task")
+		expect(options.taskHistory.isLegacyTask).not.toHaveBeenCalled()
+		expect(options.setHistoryPhase).toHaveBeenCalledWith("resumable")
 		expect(state.task?.messageStateHandler.getClineMessages()).toEqual([
 			{ ts: 1, type: "say", say: "task", text: "legacy task" },
 			expect.objectContaining({
@@ -148,11 +152,107 @@ describe("SdkTaskControlCoordinator", () => {
 	it("does not show a task that is missing from history", async () => {
 		const { coordinator, options } = makeCoordinator({ hasHistoryItem: false })
 
-		await coordinator.showTaskWithId("missing-task")
+		await expect(coordinator.showTaskWithId("missing-task")).rejects.toThrow("Task not found")
 
 		expect(options.cancelPendingFollowups).not.toHaveBeenCalled()
 		expect(options.setTask).not.toHaveBeenCalled()
 		expect(options.taskHistory.getClineMessages).not.toHaveBeenCalled()
+	})
+
+	it("keeps the live session when its own history row is selected", async () => {
+		const task = makeTask("session-123")
+		const { coordinator, options, state } = makeCoordinator({ task, activeSession: makeActiveSession() })
+		await expect(coordinator.showTaskWithId("session-123")).resolves.toMatchObject({ id: "session-123" })
+		expect(state.task).toBe(task)
+		expect(options.taskHistory.getClineMessages).not.toHaveBeenCalled()
+		expect(options.sessions.endActiveSession).not.toHaveBeenCalled()
+		expect(options.cancelPendingFollowups).not.toHaveBeenCalled()
+		expect(options.setHistoryPhase).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		"unreadable",
+		"empty",
+		"only resume controls",
+	])("preserves the current conversation if history is %s", async (kind) => {
+		const task = makeTask("old")
+		const { coordinator, options, state } = makeCoordinator({ task, activeSession: makeActiveSession() })
+		if (kind === "unreadable") {
+			options.taskHistory.getClineMessages.mockRejectedValueOnce(new Error("read failed"))
+		} else if (kind === "only resume controls") {
+			options.taskHistory.getClineMessages.mockResolvedValueOnce([{ ts: 1, type: "ask", ask: "resume_task" }])
+		}
+		await expect(coordinator.showTaskWithId("other")).rejects.toThrow()
+		expect(state.task).toBe(task)
+		expect(task.messageStateHandler.clear).not.toHaveBeenCalled()
+		expect(options.cancelPendingFollowups).not.toHaveBeenCalled()
+		expect(options.interactions.clearPending).not.toHaveBeenCalled()
+		expect(options.sessions.endActiveSession).not.toHaveBeenCalled()
+		expect(options.resetMessageTranslator).not.toHaveBeenCalled()
+		expect(options.postStateToWebview).not.toHaveBeenCalled()
+	})
+
+	it("ignores a slow metadata lookup when another conversation was selected", async () => {
+		const { coordinator, options, state } = makeCoordinator({
+			clineMessages: [{ ts: 1, type: "say", say: "task", text: "B" }],
+		})
+		let finish!: () => void
+		options.taskHistory.findHistoryItem.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = () => resolve({ id: "A" })
+			}),
+		)
+		const first = coordinator.showTaskWithId("A")
+		await coordinator.showTaskWithId("B")
+		finish()
+		await expect(first).resolves.toBeUndefined()
+		expect(state.task?.taskId).toBe("B")
+		expect(options.taskHistory.getClineMessages).toHaveBeenCalledOnce()
+		expect(options.taskHistory.getClineMessages).toHaveBeenCalledWith("B")
+		expect(options.postStateToWebview).toHaveBeenCalledOnce()
+	})
+
+	it.each(["select", "clear", "cancel", "late error"])("discards an outstanding transcript after %s", async (action) => {
+		const old = makeTask("old")
+		const messages: ClineMessage[] = [{ ts: 1, type: "say", say: "task", text: "hello" }]
+		const { coordinator, options, state } = makeCoordinator({ task: old, clineMessages: messages })
+		let finish!: () => void
+		options.taskHistory.getClineMessages.mockReturnValueOnce(
+			new Promise((resolve, reject) => {
+				finish = () => (action === "late error" ? reject(new Error("stale")) : resolve(messages))
+			}),
+		)
+		const first = coordinator.showTaskWithId("A")
+		await Promise.resolve()
+		expect(options.taskHistory.getClineMessages).toHaveBeenCalledWith("A")
+		expect(old.messageStateHandler.clear).not.toHaveBeenCalled()
+		expect(options.sessions.endActiveSession).not.toHaveBeenCalled()
+		if (action === "clear") {
+			await coordinator.clearTask()
+		} else if (action === "cancel") {
+			await coordinator.cancelTask()
+		} else {
+			await coordinator.showTaskWithId("B")
+		}
+		finish()
+		await expect(first).resolves.toBeUndefined()
+		expect(state.task?.taskId).toBe(action === "clear" ? undefined : action === "cancel" ? "old" : "B")
+		expect(options.setHistoryPhase).toHaveBeenCalledTimes(action === "clear" || action === "cancel" ? 0 : 1)
+	})
+
+	it("ignores a failed state update when another task replaced the loaded conversation", async () => {
+		const { coordinator, options, state } = makeCoordinator({
+			clineMessages: [{ ts: 1, type: "say", say: "task", text: "A" }],
+		})
+		const replacement = makeTask("new")
+		options.postStateToWebview.mockImplementationOnce(async () => {
+			state.task = replacement
+			throw new Error("old snapshot failed")
+		})
+		await expect(coordinator.showTaskWithId("A")).resolves.toBeUndefined()
+		expect(options.postStateToWebview).toHaveBeenCalledOnce()
+		expect(state.task).toBe(replacement)
+		expect(replacement.messageStateHandler.clear).not.toHaveBeenCalled()
 	})
 
 	it("does not install the new task proxy until its messages are loaded", async () => {
@@ -229,11 +329,12 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		taskHistory: {
 			getClineMessages: vi.fn().mockResolvedValue(input.clineMessages ?? []),
 			isLegacyTask: vi.fn().mockResolvedValue(input.isLegacyTask ?? false),
-			findHistoryItem: vi.fn(() =>
+			findHistoryItem: vi.fn((id: string) =>
 				input.hasHistoryItem === false
 					? undefined
 					: {
-							id: "task-1",
+							id,
+							isLegacy: input.isLegacyTask ?? false,
 							ts: 1,
 							task: "hello",
 							tokensIn: 0,
@@ -248,6 +349,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 		}),
 		onAskResponse: vi.fn().mockResolvedValue(undefined),
 		cancelPendingFollowups: vi.fn(),
+		setHistoryPhase: vi.fn(),
 		resetMessageTranslator: vi.fn(),
 		raiseCancelFence: vi.fn(),
 		postStateToWebview: vi.fn().mockResolvedValue(undefined),

@@ -1,4 +1,5 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
+import type { HistoryItem } from "@shared/HistoryItem"
 import { Logger } from "@/shared/services/Logger"
 import type { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
 import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
@@ -15,6 +16,7 @@ export interface SdkTaskControlCoordinatorOptions {
 	setTask: (task: TaskProxy | undefined) => void
 	onAskResponse: (text?: string, images?: string[], files?: string[]) => Promise<void>
 	cancelPendingFollowups: () => void
+	setHistoryPhase: (phase: "completed" | "resumable") => void
 	resetMessageTranslator: () => void
 	postStateToWebview: () => Promise<void>
 	/**
@@ -27,9 +29,12 @@ export interface SdkTaskControlCoordinatorOptions {
 }
 
 export class SdkTaskControlCoordinator {
+	private historyRequest = 0
+
 	constructor(private readonly options: SdkTaskControlCoordinatorOptions) {}
 
 	async cancelTask(): Promise<void> {
+		this.historyRequest++
 		this.options.cancelPendingFollowups()
 		this.options.interactions.clearPending("Task cancelled")
 
@@ -76,12 +81,16 @@ export class SdkTaskControlCoordinator {
 	}
 
 	async clearTask(): Promise<void> {
+		this.historyRequest++
+		const task = this.options.getTask()
 		this.options.cancelPendingFollowups()
 		this.options.interactions.clearPending("Task cleared")
 
 		await this.options.sessions.endActiveSession("clearTask")
 
-		const task = this.options.getTask()
+		if (this.options.getTask() !== task) {
+			return
+		}
 		if (task) {
 			// SDK session persistence owns conversation history. Do not write classic
 			// ui_messages.json here; history viewing reloads from SDK readMessages().
@@ -93,60 +102,67 @@ export class SdkTaskControlCoordinator {
 		this.options.resetMessageTranslator()
 	}
 
-	async showTaskWithId(taskId: string, options: { skipHistoryLookup?: boolean } = {}): Promise<void> {
+	/** A superseded request returns no item so the caller can skip navigation. */
+	async showTaskWithId(taskId: string): Promise<HistoryItem | undefined> {
+		const request = ++this.historyRequest
+		const current = this.options.getTask()
+		let expectedTask = current
+		const isCurrent = () => request === this.historyRequest && this.options.getTask() === expectedTask
 		try {
-			if (!options.skipHistoryLookup) {
-				const historyItem = await this.options.taskHistory.findHistoryItem(taskId)
-				if (!historyItem) {
-					Logger.error(`[SdkController] Task not found in history: ${taskId}`)
-					return
-				}
+			const item = await this.options.taskHistory.findHistoryItem(taskId)
+			if (!isCurrent()) {
+				return
+			}
+			if (!item) {
+				throw new Error(`Task not found in history: ${taskId}`)
 			}
 
-			this.options.cancelPendingFollowups()
-			await this.options.sessions.endActiveSession("showTaskWithId")
-
-			const currentTask = this.options.getTask()
-			if (currentTask) {
-				currentTask.messageStateHandler.clear()
+			// The on-disk transcript may still be behind an active response.
+			const active = this.options.sessions.getActiveSession()
+			if (current?.taskId === taskId && active?.sessionId === taskId && active.isRunning) {
+				return item
 			}
 
-			this.options.resetMessageTranslator()
-
-			// Load messages before installing the new task proxy so any concurrent
-			// postStateToWebview() caller never sees the new id with empty messages.
-			const isLegacyTask = await this.options.taskHistory.isLegacyTask(taskId)
+			// Keep the current transcript and session intact until the replacement is ready.
 			const rawMessages = await this.options.taskHistory.getClineMessages(taskId)
+			if (!isCurrent()) {
+				return
+			}
 			const messages = this.options.messages.finalizeMessagesForSave(rawMessages)
-			const cleanedMessages = isLegacyTask
+			if (!messages.some((message) => message.ask !== "resume_task" && message.ask !== "resume_completed_task")) {
+				throw new Error("Could not load the conversation history for this task")
+			}
+			const cleanedMessages = item.isLegacy
 				? this.appendLegacyTaskWarningAndResumeMessage(messages)
-				: messages.length > 0
-					? this.appendFreshResumeMessage(messages)
-					: []
-
+				: this.appendFreshResumeMessage(messages)
 			const task = createTaskProxy(
 				taskId,
 				(text?: string, images?: string[], files?: string[]) => this.options.onAskResponse(text, images, files),
 				() => this.cancelTask(),
 			)
-			if (cleanedMessages.length > 0) {
-				task.messageStateHandler.addMessages(cleanedMessages)
+			task.messageStateHandler.addMessages(cleanedMessages)
+
+			this.options.cancelPendingFollowups()
+			this.options.interactions.clearPending("Switched tasks")
+			await this.options.sessions.endActiveSession("showTaskWithId")
+			if (!isCurrent()) {
+				return
 			}
+			this.options.messages.cancelPendingSave()
+			this.options.resetMessageTranslator()
 			this.options.setTask(task)
+			expectedTask = task
+			this.options.setHistoryPhase(cleanedMessages.at(-1)?.ask === "resume_completed_task" ? "completed" : "resumable")
+			current?.messageStateHandler.clear()
 
-			if (cleanedMessages.length > 0) {
-				Logger.log(`[SdkController] Loaded ${cleanedMessages.length} messages for task: ${taskId}`)
-			} else {
-				Logger.log(`[SdkController] No messages found for task: ${taskId}`)
-			}
-
-			// The final state update below includes the loaded clineMessages. Avoid pushing
-			// each historical message through the partial-message stream one-by-one; for
-			// long tasks that serial loop can dominate history-open latency.
+			// One snapshot includes the full transcript, with no intermediate empty task.
 			await this.options.postStateToWebview()
-			Logger.log(`[SdkController] Showing task: ${taskId}`)
+			return isCurrent() ? item : undefined
 		} catch (error) {
-			Logger.error("[SdkController] Failed to show task:", error)
+			if (!isCurrent()) {
+				return undefined
+			}
+			throw error
 		}
 	}
 

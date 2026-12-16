@@ -615,6 +615,12 @@ export class Controller {
 			},
 			onAskResponse: (text, images, files) => this.askResponse(text, images, files),
 			cancelPendingFollowups: () => this.followups.cancelPending(),
+			setHistoryPhase: (phase) => {
+				this.pendingClineAuthRetryPrompt = undefined
+				this.sessionRebuilds.cancel("provider")
+				this.messageTranslatorState.clearTurnOutcome()
+				this.turnStateTracker.set(phase)
+			},
 			resetMessageTranslator: () => this.resetMessageTranslatorAndFence(),
 			// Also covers cancellations issued by the proxy of a task opened from history.
 			raiseCancelFence: () => {
@@ -1729,29 +1735,11 @@ export class Controller {
 	}
 
 	/**
-	 * Show a task from history by loading its messages.
-	 * This does NOT start inference — it just loads the task for viewing.
-	 *
-	 * IMPORTANT: We do NOT call clearTask() here because clearTask() sets
-	 * this.task = undefined and may trigger async operations (session stop/dispose)
-	 * that race with the new task proxy creation. If any of those async operations
-	 * trigger postStateToWebview() while this.task is undefined, the webview
-	 * receives a state with no currentTaskItem/clineMessages and flashes back
-	 * to the welcome screen (S6-6/S6-23 fix).
-	 *
-	 * Instead, we:
-	 * 1. Silently tear down the active session (unsubscribe + stop in background)
-	 * 2. Create the new task proxy with loaded messages BEFORE any state push
-	 * 3. Only then push state to the webview
+	 * Load a history entry for viewing. A newer selection may supersede the request.
 	 */
-	async showTaskWithId(taskId: string): Promise<TaskResponse> {
-		const historyItem = await this.taskHistory.findHistoryItem(taskId)
-		if (!historyItem) {
-			throw new Error(`Task not found in history: ${taskId}`)
-		}
-
-		await this.taskControl.showTaskWithId(taskId, { skipHistoryLookup: true })
-		return historyItemToTaskResponse(historyItem)
+	async showTaskWithId(taskId: string): Promise<TaskResponse | undefined> {
+		const item = await this.taskControl.showTaskWithId(taskId)
+		return item ? historyItemToTaskResponse(item) : undefined
 	}
 
 	// ---- Mode switching ----
