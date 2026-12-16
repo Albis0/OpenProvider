@@ -1,7 +1,6 @@
 import type { ApiProvider } from "@shared/api"
 import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
-import { Empty } from "@shared/proto/cline/common"
-import type { ProviderFailoverStatus } from "@shared/proto/cline/models"
+import { type ProviderFailoverStatus, ProviderFailoverStatusRequest } from "@shared/proto/cline/models"
 import { UpdateSettingsRequest } from "@shared/proto/cline/state"
 import { DEFAULT_FAILOVER_ORDER, type FailoverMode, getFallbackSchedule, normalizeFailoverOrder } from "@shared/provider-failover"
 import { ChevronDown, ChevronUp, X } from "lucide-react"
@@ -47,11 +46,12 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 		providerRetryAt,
 		providerCredentialRevision,
 	} = useExtensionState()
-	const { providers } = useProviderListings()
+	const { providers, error: catalogError, isLoading: loadingCatalog, refresh: refreshCatalog } = useProviderListings()
 	const [pendingMode, setPendingMode] = useState<FailoverMode>()
 	const [failedMode, setFailedMode] = useState<FailoverMode>()
 	const [savingOrder, setSavingOrder] = useState(false)
-	const [failedOrder, setFailedOrder] = useState<{ baseKey: string; next: readonly ApiProvider[] }>()
+	const [failedOrder, setFailedOrder] = useState<{ baseKey: string; next: readonly ApiProvider[]; undo: boolean }>()
+	const [undoOrder, setUndoOrder] = useState<{ previous: readonly ApiProvider[]; savedKey: string; awaitingKey?: string }>()
 	const [credentialCheck, setCredentialCheck] = useState<{
 		key: string
 		byProvider?: ReadonlyMap<string, ProviderFailoverStatus>
@@ -75,9 +75,12 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 
 	// State snapshots can recreate the array even when its contents are unchanged.
 	const orderKey = JSON.stringify(order)
-	const credentialCheckKey = order.length
-		? JSON.stringify([orderKey, taskMode, activeProvider, providerCredentialRevision, credentialsRetry])
-		: undefined
+	const atFreeLimit = order.length >= FREE_PROVIDER_SLOTS
+	const includeCatalog = !atFreeLimit && providers.length > 0
+	const credentialCheckKey =
+		order.length || includeCatalog
+			? JSON.stringify([orderKey, taskMode, activeProvider, providerCredentialRevision, credentialsRetry, includeCatalog])
+			: undefined
 	const currentCheck = credentialCheck?.key === credentialCheckKey ? credentialCheck : undefined
 	const statusById = currentCheck?.byProvider
 
@@ -86,7 +89,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 			return
 		}
 		let cancelled = false
-		ModelsServiceClient.getProviderFailoverStatus(Empty.create())
+		ModelsServiceClient.getProviderFailoverStatus(ProviderFailoverStatusRequest.create({ includeCatalog }))
 			.then(({ providers }) => {
 				if (!cancelled) {
 					setCredentialCheck({
@@ -103,13 +106,24 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 		return () => {
 			cancelled = true
 		}
-	}, [credentialCheckKey])
+	}, [credentialCheckKey, includeCatalog])
 
 	useEffect(() => {
 		if (failedOrder && failedOrder.baseKey !== orderKey) {
 			setFailedOrder(undefined)
 		}
 	}, [orderKey, failedOrder])
+
+	// The settings snapshot can arrive before or after the save resolves.
+	// Once confirmed, any other order invalidates the previous undo.
+	useEffect(() => {
+		if (!undoOrder) return
+		if (orderKey === undoOrder.savedKey) {
+			if (undoOrder.awaitingKey) setUndoOrder({ ...undoOrder, awaitingKey: undefined })
+		} else if (orderKey !== undoOrder.awaitingKey) {
+			setUndoOrder(undefined)
+		}
+	}, [orderKey, undoOrder])
 
 	const hasMissingCredentials = order.some((id) => statusById?.get(id)?.hasCredentials === false)
 	const incompleteCheck = statusById && order.some((id) => !statusById.has(id))
@@ -146,7 +160,9 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 			.sort(([, left], [, right]) => left.localeCompare(right))
 	}, [displayNameById, order])
 
-	const atFreeLimit = order.length >= FREE_PROVIDER_SLOTS
+	const suggestions = addableProviders.filter(
+		([id]) => id !== activeProvider && statusById?.get(id)?.hasCredentials && !activeRetryTimes.has(id),
+	)
 
 	const saveMode = async (value: FailoverMode) => {
 		if (pendingMode || value === mode) {
@@ -164,7 +180,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 		}
 	}
 
-	const commit = (next: readonly ApiProvider[]) => {
+	const commit = (next: readonly ApiProvider[], undo = false) => {
 		setSavingOrder(true)
 		setFailedOrder(undefined)
 		void StateServiceClient.updateSettings(
@@ -173,9 +189,12 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 				providerFailoverOrderSet: true,
 			}),
 		)
+			.then(() => {
+				setUndoOrder(undo ? undefined : { previous: order, savedKey: JSON.stringify(next), awaitingKey: orderKey })
+			})
 			.catch((error) => {
 				console.error("Failed to update provider failover order:", error)
-				setFailedOrder({ baseKey: orderKey, next })
+				setFailedOrder({ baseKey: orderKey, next, undo })
 			})
 			.finally(() => setSavingOrder(false))
 	}
@@ -396,24 +415,77 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 						</p>
 					)}
 
+					{!atFreeLimit && suggestions.length > 0 && (
+						<div aria-label="Ready to add" className="mt-3 flex flex-col gap-1" role="group">
+							<div className="text-xs font-medium">Ready to add</div>
+							{suggestions.slice(0, FREE_PROVIDER_SLOTS - order.length).map(([id, name]) => (
+								<button
+									className="flex items-baseline justify-between gap-2 rounded-(--radius-surface) border border-hairline bg-transparent px-2 py-1 text-left text-xs hover:bg-surface-hover disabled:opacity-50"
+									disabled={savingOrder}
+									key={id}
+									onClick={() => add(id)}
+									type="button">
+									<span className="shrink-0 text-link">Add {name}</span>
+									<span className="truncate text-description" title={statusById?.get(id)?.modelId}>
+										{statusById?.get(id)?.modelId || "Model unknown"}
+									</span>
+								</button>
+							))}
+						</div>
+					)}
+					{!atFreeLimit && catalogError && (
+						<div className="mt-2 text-xs" role="alert">
+							Could not load the provider list.{" "}
+							<button
+								className="bg-transparent border-none cursor-pointer text-link p-0 hover:underline"
+								disabled={loadingCatalog}
+								onClick={() => void refreshCatalog()}
+								type="button">
+								Reload providers
+							</button>
+						</div>
+					)}
 					<div className="mt-2 flex items-center gap-2">
 						<Select
 							disabled={savingOrder || atFreeLimit || addableProviders.length === 0}
 							onValueChange={add}
 							value="">
-							<SelectTrigger className="w-full" size="sm">
+							<SelectTrigger aria-label="Add a provider" className="w-full" size="sm">
 								<SelectValue placeholder={atFreeLimit ? "All free slots used" : "Add a provider…"} />
 							</SelectTrigger>
 							<SelectContent>
 								{addableProviders.map(([providerId, name]) => (
-									<SelectItem key={providerId} value={providerId}>
+									<SelectItem key={providerId} textValue={name} value={providerId}>
 										{name}
+										<span className="text-description">
+											{providerId === activeProvider
+												? "Current provider"
+												: activeRetryTimes.has(providerId)
+													? "On cooldown"
+													: statusById?.get(providerId)?.hasCredentials
+														? "Credentials found"
+														: statusById?.has(providerId)
+															? "No credentials"
+															: ""}
+										</span>
 									</SelectItem>
 								))}
 							</SelectContent>
 						</Select>
 					</div>
 
+					{undoOrder?.savedKey === orderKey && !failedOrder && (
+						<div className="mt-2 text-xs" role="status">
+							Fallback order saved.{" "}
+							<button
+								className="bg-transparent border-none cursor-pointer text-link p-0 hover:underline disabled:opacity-50"
+								disabled={savingOrder}
+								onClick={() => commit(undoOrder.previous, true)}
+								type="button">
+								Undo
+							</button>
+						</div>
+					)}
 					{!usesDefaultOrder && (
 						<button
 							className="mt-2 bg-transparent border-none cursor-pointer text-link text-xs p-0 hover:underline disabled:opacity-50 disabled:cursor-default"
@@ -428,7 +500,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 							Could not save the fallback order.{" "}
 							<button
 								className="bg-transparent border-none cursor-pointer text-link p-0 hover:underline"
-								onClick={() => commit(failedOrder.next)}
+								onClick={() => commit(failedOrder.next, failedOrder.undo)}
 								type="button">
 								Try again
 							</button>

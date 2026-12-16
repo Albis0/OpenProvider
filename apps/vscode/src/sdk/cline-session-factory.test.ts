@@ -483,6 +483,36 @@ describe("buildSessionConfig", () => {
 		})
 	})
 
+	it("checks catalog additions only on request, keeps saved priority and redacts provider settings", async () => {
+		const listProviders = vi.fn(async () =>
+			["openai", "groq"].map((id) => ({
+				id: parseProviderId(id),
+				name: id,
+				allowsCustomModelIds: true,
+				usageCostDisplay: "show" as const,
+			})),
+		)
+		const controller = {
+			getProviderCatalog: () => ({ listProviders }),
+			previewFailoverModel: (id: string) => id + "-model",
+			stateManager: {
+				getGlobalSettingsKey: () => ["openai-compatible"] as const,
+				getApiConfiguration: () => ({ openAiApiKey: "private-openai-key", groqApiKey: "private-groq-key" }),
+			},
+		}
+		const current = await getProviderFailoverStatus(controller, {})
+		expect(listProviders).not.toHaveBeenCalled()
+		expect(current.providers.map((entry) => entry.providerId)).toEqual(["openai"])
+		const expanded = await getProviderFailoverStatus(controller, { includeCatalog: true })
+		expect(expanded.providers).toEqual([
+			{ providerId: "openai", hasCredentials: true, modelId: "openai-model" },
+			{ providerId: "groq", hasCredentials: true, modelId: "groq-model" },
+		])
+		expect(JSON.stringify(expanded)).not.toContain("private-")
+		listProviders.mockRejectedValueOnce(new Error("catalog unavailable"))
+		expect(await getProviderFailoverStatus(controller, { includeCatalog: true })).toEqual(current)
+	})
+
 	it("preserves the difference between an unset and empty fallback order in credential status", async () => {
 		const getApiConfiguration = () => ({})
 		const fresh = await getProviderFailoverStatus(

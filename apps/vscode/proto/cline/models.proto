@@ -56,7 +56,7 @@ service ModelsService {
   // Lists providers available from the unified SDK-backed catalog
   rpc listProviders(Empty) returns (ProviderListingsResponse);
   // Reports local credential availability and the model selected for each backup
-  rpc getProviderFailoverStatus(Empty) returns (ProviderFailoverStatusResponse);
+  rpc getProviderFailoverStatus(ProviderFailoverStatusRequest) returns (ProviderFailoverStatusResponse);
   // Resolves model metadata for a provider through the unified SDK-backed catalog
   rpc resolveProviderModels(ResolveProviderModelsRequest) returns (ProviderModelsResponse);
   // Resolves model metadata for a provider/model without refreshing model lists
@@ -180,6 +180,11 @@ message ProviderListing {
 
 message ProviderListingsResponse {
   repeated ProviderListing providers = 1;
+}
+
+message ProviderFailoverStatusRequest {
+  // The priority editor can also show configured providers outside the saved order.
+  optional bool include_catalog = 1;
 }
 
 message ProviderFailoverStatus {

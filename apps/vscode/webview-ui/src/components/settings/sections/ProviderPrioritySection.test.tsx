@@ -7,7 +7,8 @@ import { ModelsServiceClient, StateServiceClient } from "@/services/grpc-client"
 import ProviderPrioritySection from "./ProviderPrioritySection"
 
 vi.mock("@/context/ExtensionStateContext", () => ({ useExtensionState: vi.fn() }))
-vi.mock("@/hooks/useProviderListings", () => ({ useProviderListings: () => ({ providers: [] }) }))
+const providerListings = vi.hoisted(() => vi.fn())
+vi.mock("@/hooks/useProviderListings", () => ({ useProviderListings: providerListings }))
 vi.mock("@/services/grpc-client", () => ({
 	ModelsServiceClient: { getProviderFailoverStatus: vi.fn() },
 	StateServiceClient: { updateSettings: vi.fn() },
@@ -35,6 +36,7 @@ function openProviderPriority(onOpenApiConfiguration = vi.fn()) {
 describe("Provider Priority fallback order", () => {
 	beforeEach(() => {
 		vi.clearAllMocks()
+		providerListings.mockReturnValue({ providers: [] })
 		updateSettings.mockResolvedValue({})
 		getProviderFailoverStatus.mockResolvedValue({ providers: [] })
 		setSavedOrder()
@@ -42,6 +44,98 @@ describe("Provider Priority fallback order", () => {
 
 	afterEach(() => {
 		vi.useRealTimers()
+	})
+
+	it("suggests only ready backups and appends the selected provider without changing the active one", async () => {
+		const ids = ["groq", "openai-compatible", "openai", "cerebras", "gemini", "nvidia"]
+		providerListings.mockReturnValue({ providers: ids.map((id) => ({ id, name: id })) })
+		setSavedOrder(
+			["groq"],
+			{ gemini: Date.now() + 90_000 },
+			{ mode: "act", apiConfiguration: { actModeApiProvider: "nvidia" } },
+		)
+		getProviderFailoverStatus.mockResolvedValue({
+			providers: ids.map((providerId) => ({
+				providerId,
+				hasCredentials: providerId !== "cerebras",
+				modelId: providerId + "-model",
+			})),
+		})
+		openProviderPriority()
+		const group = within(await screen.findByRole("group", { name: "Ready to add" }))
+		expect(getProviderFailoverStatus).toHaveBeenCalledWith(expect.objectContaining({ includeCatalog: true }))
+		expect(group.getAllByRole("button")).toHaveLength(1)
+		expect(group.getByText("openai-model")).toBeVisible()
+		expect(screen.getByText("Backups in Act").parentElement).toHaveTextContent("1 ready")
+		expect(updateSettings).not.toHaveBeenCalled()
+		await act(async () => fireEvent.click(group.getByRole("button", { name: /Add openai/ })))
+		expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ providerFailoverOrder: ["groq", "openai"] }))
+		expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
+	})
+
+	it("checks no additional providers when the list is full", async () => {
+		providerListings.mockReturnValue({ providers: [{ id: "openai", name: "OpenAI" }] })
+		openProviderPriority()
+		await waitFor(() =>
+			expect(getProviderFailoverStatus).toHaveBeenCalledWith(expect.objectContaining({ includeCatalog: false })),
+		)
+		expect(screen.getByRole("combobox", { name: "Add a provider" })).toBeDisabled()
+		expect(screen.queryByRole("group", { name: "Ready to add" })).not.toBeInTheDocument()
+	})
+
+	it("can reload a failed catalog without changing a saved order", async () => {
+		const refresh = vi.fn()
+		providerListings.mockReturnValue({ providers: [], error: new Error("unavailable"), refresh })
+		setSavedOrder(["groq"])
+		getProviderFailoverStatus.mockResolvedValue({ providers: [{ providerId: "groq", hasCredentials: true }] })
+		openProviderPriority()
+		expect(await screen.findByText("Credentials found")).toBeVisible()
+		fireEvent.click(screen.getByRole("button", { name: "Reload providers" }))
+		expect(refresh).toHaveBeenCalledOnce()
+		expect(updateSettings).not.toHaveBeenCalled()
+	})
+
+	it("offers undo only after the change is saved and restores the previous order", async () => {
+		setSavedOrder(["groq", "gemini"])
+		const view = openProviderPriority()
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: "Remove groq" })))
+		expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
+		setSavedOrder(["gemini"])
+		view.rerender(<ProviderPrioritySection onOpenApiConfiguration={vi.fn()} renderSectionHeader={() => null} />)
+		updateSettings.mockRejectedValueOnce(new Error("Save failed"))
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: "Undo" })))
+		expect(screen.getByRole("alert")).toHaveTextContent("Could not save")
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })))
+		expect(updateSettings).toHaveBeenCalledTimes(3)
+		expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ providerFailoverOrder: ["groq", "gemini"] }))
+		expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
+	})
+
+	it("discards undo on an external change even if the old order returns", async () => {
+		setSavedOrder(["groq", "gemini"])
+		const view = openProviderPriority()
+		const change = async (order: ApiProvider[]) => {
+			setSavedOrder(order)
+			await act(async () =>
+				view.rerender(<ProviderPrioritySection onOpenApiConfiguration={vi.fn()} renderSectionHeader={() => null} />),
+			)
+		}
+		let finish!: () => void
+		updateSettings.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finish = () => resolve({})
+				}),
+		)
+		fireEvent.click(screen.getByRole("button", { name: "Move groq down" }))
+		await change(["gemini", "groq"])
+		expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
+		await act(async () => finish())
+		expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled()
+		await change(["groq", "gemini"])
+		await change(["gemini", "groq"])
+		expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
+		expect(updateSettings).toHaveBeenCalledOnce()
 	})
 
 	it("shows the defaults when the order is unset", async () => {
