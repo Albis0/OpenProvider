@@ -220,6 +220,21 @@ export class SdkFailoverCoordinator {
 		return order.filter((provider) => recovery.providers.includes(provider) && this.options.hasCredentials(provider, config))
 	}
 
+	/** Use the actual switch plan for Settings without writing configuration or opening a session. */
+	previewFallbackModel(provider: ApiProvider, config: ApiConfiguration): string | undefined {
+		const mode = this.options.getMode()
+		const active = mode === "plan" ? config.planModeApiProvider : config.actModeApiProvider
+		if (active && toLegacyApiProvider(active) === provider) {
+			return undefined
+		}
+		try {
+			return this.planSwitch(provider, mode, config).modelId
+		} catch {
+			Logger.warn(`[Failover] Could not preview the model for ${provider}`)
+			return undefined
+		}
+	}
+
 	/** Preview the same saved selections as a real switch without exposing provider configuration. */
 	getRecoveryOptions(taskId: string): { providers: ApiProvider[]; modelIds: Record<string, string> } | undefined {
 		const recovery = this.recovery

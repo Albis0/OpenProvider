@@ -69,13 +69,66 @@ describe("Provider Priority fallback order", () => {
 		expect(within(nvidia).getByText("Current provider")).toBeInTheDocument()
 		expect(within(cerebras).getByText("No credentials · skipped")).toBeInTheDocument()
 		expect(within(groq).getByText("Next available fallback")).toBeInTheDocument()
+		expect(screen.getByText("Backups in Plan").parentElement).toHaveTextContent(
+			"1 ready · 1 on cooldown · 1 missing credentials",
+		)
 
 		act(() => vi.advanceTimersByTime(1000))
 		expect(within(gemini).getByText("Next available fallback")).toBeInTheDocument()
+		expect(screen.getByText("Backups in Plan").parentElement).toHaveTextContent("2 ready · 1 missing credentials")
+		expect(getProviderFailoverStatus).toHaveBeenCalledOnce()
 
 		setSavedOrder(order, retryTimes, { ...state, providerFailoverMode: "stop" })
 		view.rerender(<ProviderPrioritySection onOpenApiConfiguration={openApiConfiguration} renderSectionHeader={() => null} />)
 		expect(screen.queryByText("Next available fallback")).not.toBeInTheDocument()
+		expect(screen.queryByText("Backups in Plan")).not.toBeInTheDocument()
+		expect(screen.getByText("Automatic and prompted switching are off.")).toBeVisible()
+	})
+
+	it("refreshes model previews across modes even when the active provider stays the same", async () => {
+		const apiConfiguration = { planModeApiProvider: "nvidia", actModeApiProvider: "nvidia" } as const
+		const order: ApiProvider[] = ["nvidia", "groq", "gemini", "cerebras"]
+		const response = (modelId: string) => ({
+			providers: [
+				{ providerId: "nvidia", hasCredentials: true, modelId: "active-model" },
+				{ providerId: "groq", hasCredentials: true, modelId },
+				{ providerId: "gemini", hasCredentials: true },
+				{ providerId: "cerebras", hasCredentials: false, modelId: "missing-key-model" },
+			],
+		})
+		getProviderFailoverStatus.mockResolvedValueOnce(response("planner")).mockResolvedValueOnce(response("coder"))
+		setSavedOrder(order, undefined, { mode: "plan", apiConfiguration })
+		const view = openProviderPriority()
+		expect(await screen.findByText("planner")).toBeVisible()
+		expect(screen.getByText("Model unknown")).toBeVisible()
+		expect(screen.queryByText("active-model")).not.toBeInTheDocument()
+		expect(screen.queryByText("missing-key-model")).not.toBeInTheDocument()
+		setSavedOrder(order, undefined, { mode: "act", apiConfiguration })
+		view.rerender(<ProviderPrioritySection onOpenApiConfiguration={vi.fn()} renderSectionHeader={() => null} />)
+		expect(screen.queryByText("planner")).not.toBeInTheDocument()
+		expect(await screen.findByText("coder")).toBeVisible()
+		expect(screen.getByText("Backups in Act")).toBeVisible()
+		expect(updateSettings).not.toHaveBeenCalled()
+	})
+
+	it("does not promise a next provider until the check covers the whole order", async () => {
+		setSavedOrder(["groq", "gemini"], undefined, { mode: "act", apiConfiguration: { actModeApiProvider: "nvidia" } })
+		getProviderFailoverStatus
+			.mockResolvedValueOnce({ providers: [{ providerId: "gemini", hasCredentials: true }] })
+			.mockResolvedValueOnce({
+				providers: [
+					{ providerId: "groq", hasCredentials: true, modelId: "selected" },
+					{ providerId: "gemini", hasCredentials: true },
+				],
+			})
+		openProviderPriority()
+		expect(await screen.findByText("Some providers could not be checked.")).toBeVisible()
+		expect(screen.queryByText("Backups in Act")).not.toBeInTheDocument()
+		expect(screen.queryByText("Next available fallback")).not.toBeInTheDocument()
+		fireEvent.click(screen.getByRole("button", { name: "Check again" }))
+		expect(await screen.findByText("selected")).toBeVisible()
+		expect(screen.getByText("Backups in Act").parentElement).toHaveTextContent("2 ready")
+		expect(within(screen.getAllByRole("listitem")[0]).getByText("Next available fallback")).toBeVisible()
 	})
 
 	it("marks the first eligible fallback to come off cooldown when all backups are waiting", async () => {

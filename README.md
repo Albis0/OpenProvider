@@ -55,7 +55,11 @@ After copying `.env.example` to `.env`, run `bun run protos` from `apps/vscode`.
 
 1. Choose **Bring my own API key** during setup. Add a key and select a model.
 2. Configure another provider to use as a backup. Save the model you want to use there.
-3. Open **Settings → Provider Priority**. Move your preferred backups to the top and check **Next available fallback** to see which one is ready.
+3. Open **Settings → Provider Priority**. Move your preferred backups to the top and check the model beside **Next available fallback**.
+
+**Backups in Plan** or **Backups in Act** counts the providers available for that mode, excluding your current provider. For example, if Groq is cooling down and Gemini has a key, you’ll see **1 ready · 1 on cooldown**. Switch modes to compare the saved models.
+
+The preview checks local credentials and known cooldowns. It sends no test requests, so a ready provider may still have a quota or connection issue. If the check is incomplete, select **Check again**.
 
 **Get API keys** · [Gemini](https://aistudio.google.com/apikey) · [Cerebras](https://cloud.cerebras.ai) · [Groq](https://console.groq.com) · [OpenRouter](https://openrouter.ai/keys) · [NVIDIA Build](https://build.nvidia.com/)
 

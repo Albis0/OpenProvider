@@ -459,6 +459,30 @@ describe("buildSessionConfig", () => {
 		})
 	})
 
+	it("returns only the model ID and credential status for configured backups", async () => {
+		vi.stubEnv("GROQ_API_KEY", undefined)
+		const config = { openAiApiKey: "local-test-key", openAiBaseUrl: "https://private.example.test" }
+		const previewFailoverModel = vi.fn(() => "saved-model")
+		const response = await getProviderFailoverStatus(
+			{
+				previewFailoverModel,
+				stateManager: {
+					getApiConfiguration: () => config,
+					getGlobalSettingsKey: () => ["groq", "openai-compatible", "openai"],
+				},
+			},
+			{},
+		)
+		expect(previewFailoverModel).toHaveBeenCalledOnce()
+		expect(previewFailoverModel).toHaveBeenCalledWith("openai", config)
+		expect(JSON.parse(JSON.stringify(response))).toEqual({
+			providers: [
+				{ providerId: "groq", hasCredentials: false },
+				{ providerId: "openai", hasCredentials: true, modelId: "saved-model" },
+			],
+		})
+	})
+
 	it("preserves the difference between an unset and empty fallback order in credential status", async () => {
 		const getApiConfiguration = () => ({})
 		const fresh = await getProviderFailoverStatus(

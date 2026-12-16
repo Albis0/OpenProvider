@@ -16,7 +16,7 @@ import {
 	type UserInstructionConfigService,
 } from "@cline/core"
 import { formatDisplayUserInput, type RemoteConfig, type RemoteConfigBundle } from "@cline/shared"
-import type { ApiConfiguration, ModelInfo } from "@shared/api"
+import type { ApiConfiguration, ApiProvider, ModelInfo } from "@shared/api"
 import type { ChatContent } from "@shared/ChatContent"
 import { CLINE_ACCOUNT_AUTH_ERROR_MESSAGE } from "@shared/cline/api"
 import { mentionRegexGlobal } from "@shared/context-mentions"
@@ -710,6 +710,10 @@ export class Controller {
 		return this.providerConfigStore
 	}
 
+	previewFailoverModel(provider: ApiProvider, config: ApiConfiguration): string | undefined {
+		return this.failover.previewFallbackModel(provider, config)
+	}
+
 	getProviderCatalog(): ProviderCatalog {
 		return this.providerCatalog
 	}
@@ -719,9 +723,7 @@ export class Controller {
 	}
 
 	private handleProviderConfigChange(event: ProviderConfigChange): void {
-		if (event.kind === "fields") {
-			this.providerCredentialRevision++
-		}
+		this.providerCredentialRevision++
 		this.scheduleProviderConfigStatePost()
 
 		if (event.kind === "selection" && this.isSelectionForActiveModeProvider(event)) {

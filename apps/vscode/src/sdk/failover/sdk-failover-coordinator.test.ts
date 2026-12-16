@@ -470,6 +470,24 @@ describe("SdkFailoverCoordinator", () => {
 		expect(second).toEqual({ kind: "switched", to: "gemini" })
 	})
 
+	it("previews the same model as a real handoff without changing the active session", async () => {
+		const { coordinator, getConfig, applyApiConfiguration, resumeTurn, emitMessages } = makeCoordinator({
+			resolveSwitchModel: (_provider, mode, config) => {
+				if (config.actModeApiProvider === "gemini") throw new Error("unreadable selection")
+				return `${mode}-${config.actModeApiProvider}-model`
+			},
+		})
+		expect(coordinator.previewFallbackModel("nvidia", getConfig())).toBeUndefined()
+		expect(coordinator.previewFallbackModel("gemini", getConfig())).toBeUndefined()
+		const preview = coordinator.previewFallbackModel("groq", getConfig())
+		expect(preview).toBe("act-groq-model")
+		expect(getConfig().actModeApiProvider).toBe("nvidia")
+		expect(applyApiConfiguration).not.toHaveBeenCalled()
+		expect(resumeTurn).not.toHaveBeenCalled()
+		await coordinator.handleRateLimit(attempt())
+		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text).toModelId).toBe(preview)
+	})
+
 	it("previews configured backup models without switching or exposing credentials", async () => {
 		const { coordinator, applyApiConfiguration, getConfig } = makeCoordinator({
 			order: ["nvidia", "groq", "gemini", "cerebras"],

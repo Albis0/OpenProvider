@@ -55,7 +55,7 @@ service ModelsService {
   rpc refreshVercelAiGatewayModelsRpc(EmptyRequest) returns (OpenRouterCompatibleModelInfo);
   // Lists providers available from the unified SDK-backed catalog
   rpc listProviders(Empty) returns (ProviderListingsResponse);
-  // Reports which configured fallback providers have credentials available locally
+  // Reports local credential availability and the model selected for each backup
   rpc getProviderFailoverStatus(Empty) returns (ProviderFailoverStatusResponse);
   // Resolves model metadata for a provider through the unified SDK-backed catalog
   rpc resolveProviderModels(ResolveProviderModelsRequest) returns (ProviderModelsResponse);
@@ -185,6 +185,7 @@ message ProviderListingsResponse {
 message ProviderFailoverStatus {
   string provider_id = 1;
   bool has_credentials = 2;
+  optional string model_id = 3;
 }
 
 message ProviderFailoverStatusResponse {

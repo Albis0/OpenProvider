@@ -1,6 +1,7 @@
 import type { ApiProvider } from "@shared/api"
 import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
 import { Empty } from "@shared/proto/cline/common"
+import type { ProviderFailoverStatus } from "@shared/proto/cline/models"
 import { UpdateSettingsRequest } from "@shared/proto/cline/state"
 import { DEFAULT_FAILOVER_ORDER, type FailoverMode, getFallbackSchedule, normalizeFailoverOrder } from "@shared/provider-failover"
 import { ChevronDown, ChevronUp, X } from "lucide-react"
@@ -51,7 +52,10 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 	const [failedMode, setFailedMode] = useState<FailoverMode>()
 	const [savingOrder, setSavingOrder] = useState(false)
 	const [failedOrder, setFailedOrder] = useState<{ baseKey: string; next: readonly ApiProvider[] }>()
-	const [credentialCheck, setCredentialCheck] = useState<{ key: string; byProvider?: ReadonlyMap<string, boolean> }>()
+	const [credentialCheck, setCredentialCheck] = useState<{
+		key: string
+		byProvider?: ReadonlyMap<string, ProviderFailoverStatus>
+	}>()
 	const [credentialsRetry, setCredentialsRetry] = useState(0)
 
 	const mode: FailoverMode = providerFailoverMode ?? "ask"
@@ -71,9 +75,11 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 
 	// State snapshots can recreate the array even when its contents are unchanged.
 	const orderKey = JSON.stringify(order)
-	const credentialCheckKey = order.length ? JSON.stringify([orderKey, providerCredentialRevision, credentialsRetry]) : undefined
+	const credentialCheckKey = order.length
+		? JSON.stringify([orderKey, taskMode, activeProvider, providerCredentialRevision, credentialsRetry])
+		: undefined
 	const currentCheck = credentialCheck?.key === credentialCheckKey ? credentialCheck : undefined
-	const credentialsById = currentCheck?.byProvider
+	const statusById = currentCheck?.byProvider
 
 	useEffect(() => {
 		if (credentialCheckKey === undefined) {
@@ -85,9 +91,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 				if (!cancelled) {
 					setCredentialCheck({
 						key: credentialCheckKey,
-						byProvider: new Map(
-							providers.map(({ providerId, hasCredentials }) => [toLegacyApiProvider(providerId), hasCredentials]),
-						),
+						byProvider: new Map(providers.map((status) => [toLegacyApiProvider(status.providerId), status])),
 					})
 				}
 			})
@@ -107,15 +111,21 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 		}
 	}, [orderKey, failedOrder])
 
-	const hasMissingCredentials = order.some((providerId) => credentialsById?.get(providerId) === false)
-	const nextFallback =
-		activeProvider && mode !== "stop"
-			? getFallbackSchedule(
-					order.filter((providerId) => providerId !== activeProvider && credentialsById?.get(providerId) === true),
-					(providerId) => activeRetryTimes.get(providerId),
-					now,
-				)[0]
-			: undefined
+	const hasMissingCredentials = order.some((id) => statusById?.get(id)?.hasCredentials === false)
+	const incompleteCheck = statusById && order.some((id) => !statusById.has(id))
+	const backups = order.filter((id) => id !== activeProvider)
+	const schedule = getFallbackSchedule(
+		backups.filter((id) => statusById?.get(id)?.hasCredentials),
+		(id) => activeRetryTimes.get(id),
+		now,
+	)
+	const nextFallback = activeProvider && mode !== "stop" && !incompleteCheck ? schedule[0] : undefined
+	const ready = schedule.filter((entry) => entry.retryAt === undefined).length
+	const waiting = schedule.length - ready
+	const missing = backups.filter((id) => statusById?.get(id)?.hasCredentials === false).length
+	const summary = [`${ready} ready`, waiting > 0 && `${waiting} on cooldown`, missing > 0 && `${missing} missing credentials`]
+		.filter(Boolean)
+		.join(" · ")
 	const usesDefaultOrder =
 		order.length === DEFAULT_FAILOVER_ORDER.length &&
 		order.every((provider, index) => provider === DEFAULT_FAILOVER_ORDER[index])
@@ -253,11 +263,27 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 					<label className="block font-medium mb-1" htmlFor="provider-failover-order">
 						Fallback order
 					</label>
-					<p className="text-xs mt-0 mb-2 text-description">Providers with credentials are tried in order.</p>
+					<p className="text-xs mt-0 mb-2 text-description">
+						Backups are tried in order. Model previews use saved settings without sending a request.
+					</p>
+					{activeProvider && order.length > 0 && (
+						<div aria-live="polite" className="mb-2 text-xs text-description">
+							{mode === "stop" ? (
+								"Automatic and prompted switching are off."
+							) : backups.length === 0 ? (
+								"Only the current provider is listed. Add another provider as a backup."
+							) : statusById && !incompleteCheck ? (
+								<>
+									<strong>Backups in {taskMode === "plan" ? "Plan" : "Act"}</strong> · {summary}
+								</>
+							) : null}
+						</div>
+					)}
 
 					<ul aria-busy={savingOrder} className="list-none p-0 m-0 flex flex-col gap-1" id="provider-failover-order">
 						{order.map((providerId, index) => {
 							const retryAt = activeRetryTimes.get(providerId)
+							const status = statusById?.get(providerId)
 							return (
 								<li
 									className="flex items-center gap-2 py-1.5 px-2 rounded-(--radius-surface) border border-hairline hover:bg-surface-hover transition-colors"
@@ -271,11 +297,20 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 										{providerId === nextFallback?.provider && nextFallback.retryAt === undefined && (
 											<div className="text-xs text-description">Next available fallback</div>
 										)}
-										{credentialsById?.has(providerId) && (
+										{status?.hasCredentials && providerId !== activeProvider && (
+											<div className="break-all text-xs text-description">
+												{status.modelId ? (
+													<>
+														Model <code>{status.modelId}</code>
+													</>
+												) : (
+													"Model unknown"
+												)}
+											</div>
+										)}
+										{status && (
 											<div className="text-xs text-description">
-												{credentialsById.get(providerId)
-													? "Credentials found"
-													: "No credentials · skipped"}
+												{status.hasCredentials ? "Credentials found" : "No credentials · skipped"}
 											</div>
 										)}
 										{retryAt !== undefined && (
@@ -343,9 +378,9 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 							Checking credentials…
 						</p>
 					)}
-					{currentCheck && !credentialsById && (
+					{currentCheck && (!statusById || incompleteCheck) && (
 						<div className="mt-2 text-xs" role="status">
-							Could not check saved credentials.{" "}
+							{incompleteCheck ? "Some providers could not be checked." : "Could not check saved credentials."}{" "}
 							<button
 								className="bg-transparent border-none cursor-pointer text-link p-0 hover:underline"
 								onClick={() => setCredentialsRetry((attempt) => attempt + 1)}
@@ -402,8 +437,8 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 				</div>
 
 				<p className="text-xs mt-4 mb-0 text-description">
-					Switching happens mid-task: the interrupted turn resumes on the new provider and keeps the conversation. Each
-					provider is tried at most once per turn.
+					A switch shares the conversation with the new provider and resumes the interrupted turn. Each provider is
+					tried at most once per turn.
 				</p>
 			</Section>
 		</div>
