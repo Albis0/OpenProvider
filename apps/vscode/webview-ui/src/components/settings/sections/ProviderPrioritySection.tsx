@@ -50,6 +50,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 	const [pendingMode, setPendingMode] = useState<FailoverMode>()
 	const [failedMode, setFailedMode] = useState<FailoverMode>()
 	const [savingOrder, setSavingOrder] = useState(false)
+	const [replacement, setReplacement] = useState<{ baseKey: string; target: ApiProvider; candidate?: ApiProvider }>()
 	const [failedOrder, setFailedOrder] = useState<{ baseKey: string; next: readonly ApiProvider[]; undo: boolean }>()
 	const [undoOrder, setUndoOrder] = useState<{ previous: readonly ApiProvider[]; savedKey: string; awaitingKey?: string }>()
 	const [credentialCheck, setCredentialCheck] = useState<{
@@ -75,8 +76,9 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 
 	// State snapshots can recreate the array even when its contents are unchanged.
 	const orderKey = JSON.stringify(order)
+	const draft = replacement?.baseKey === orderKey ? replacement : undefined
 	const atFreeLimit = order.length >= FREE_PROVIDER_SLOTS
-	const includeCatalog = !atFreeLimit && providers.length > 0
+	const includeCatalog = (!atFreeLimit || !!draft) && providers.length > 0
 	const credentialCheckKey =
 		order.length || includeCatalog
 			? JSON.stringify([orderKey, taskMode, activeProvider, providerCredentialRevision, credentialsRetry, includeCatalog])
@@ -109,10 +111,13 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 	}, [credentialCheckKey, includeCatalog])
 
 	useEffect(() => {
+		if (replacement && replacement.baseKey !== orderKey) {
+			setReplacement(undefined)
+		}
 		if (failedOrder && failedOrder.baseKey !== orderKey) {
 			setFailedOrder(undefined)
 		}
-	}, [orderKey, failedOrder])
+	}, [orderKey, failedOrder, replacement])
 
 	// The settings snapshot can arrive before or after the save resolves.
 	// Once confirmed, any other order invalidates the previous undo.
@@ -128,11 +133,13 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 	const hasMissingCredentials = order.some((id) => statusById?.get(id)?.hasCredentials === false)
 	const incompleteCheck = statusById && order.some((id) => !statusById.has(id))
 	const backups = order.filter((id) => id !== activeProvider)
-	const schedule = getFallbackSchedule(
-		backups.filter((id) => statusById?.get(id)?.hasCredentials),
-		(id) => activeRetryTimes.get(id),
-		now,
-	)
+	const scheduleFor = (ids: readonly ApiProvider[]) =>
+		getFallbackSchedule(
+			ids.filter((id) => id !== activeProvider && statusById?.get(id)?.hasCredentials),
+			(id) => activeRetryTimes.get(id),
+			now,
+		)
+	const schedule = scheduleFor(order)
 	const nextFallback = activeProvider && mode !== "stop" && !incompleteCheck ? schedule[0] : undefined
 	const ready = schedule.filter((entry) => entry.retryAt === undefined).length
 	const waiting = schedule.length - ready
@@ -164,6 +171,19 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 		([id]) => id !== activeProvider && statusById?.get(id)?.hasCredentials && !activeRetryTimes.has(id),
 	)
 
+	const optionStatus = (id: ApiProvider) => {
+		if (id === activeProvider) return "Current provider"
+		if (!statusById?.has(id)) return ""
+		if (!statusById.get(id)?.hasCredentials) return "No credentials"
+		return activeRetryTimes.has(id) ? "On cooldown" : "Credentials found"
+	}
+	const candidate = addableProviders.find(([id]) => id === draft?.candidate)?.[0]
+	const candidateStatus = candidate ? statusById?.get(candidate) : undefined
+	const candidateRetryAt = candidate ? activeRetryTimes.get(candidate) : undefined
+	const proposed = draft && candidate ? order.map((id) => (id === draft.target ? candidate : id)) : undefined
+	const canForecast = proposed && activeProvider && mode !== "stop" && proposed.every((id) => statusById?.has(id))
+	const forecast = canForecast ? scheduleFor(proposed)[0] : undefined
+
 	const saveMode = async (value: FailoverMode) => {
 		if (pendingMode || value === mode) {
 			return
@@ -181,6 +201,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 	}
 
 	const commit = (next: readonly ApiProvider[], undo = false) => {
+		setReplacement(undefined)
 		setSavingOrder(true)
 		setFailedOrder(undefined)
 		void StateServiceClient.updateSettings(
@@ -305,7 +326,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 							const status = statusById?.get(providerId)
 							return (
 								<li
-									className="flex items-center gap-2 py-1.5 px-2 rounded-(--radius-surface) border border-hairline hover:bg-surface-hover transition-colors"
+									className="flex flex-wrap items-center gap-2 py-1.5 px-2 rounded-(--radius-surface) border border-hairline hover:bg-surface-hover transition-colors"
 									key={providerId}>
 									<span className="text-xs w-4 text-description">{index + 1}</span>
 									<div className="min-w-0 flex-1">
@@ -340,6 +361,23 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 												showRetryTime
 											/>
 										)}
+										{addableProviders.length > 0 && (
+											<button
+												aria-expanded={draft?.target === providerId}
+												aria-label={`Replace ${providerId}`}
+												className="bg-transparent border-none cursor-pointer text-link text-xs p-0 hover:underline"
+												disabled={savingOrder}
+												onClick={() =>
+													setReplacement(
+														draft?.target === providerId
+															? undefined
+															: { baseKey: orderKey, target: providerId },
+													)
+												}
+												type="button">
+												Replace
+											</button>
+										)}
 									</div>
 									<button
 										aria-label={`Move ${providerId} up`}
@@ -365,6 +403,79 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 										type="button">
 										<X className="w-4 h-4" />
 									</button>
+									{draft?.target === providerId && (
+										<div className="basis-full min-w-0 flex flex-col gap-2 text-xs">
+											<label htmlFor="replacement-provider">
+												Replace {displayNameById.get(providerId) ?? providerId} at position {index + 1}
+											</label>
+											<select
+												className="w-full min-w-0 rounded-sm bg-(--vscode-dropdown-background) text-(--vscode-dropdown-foreground) p-1"
+												id="replacement-provider"
+												onChange={(event) =>
+													setReplacement({
+														...draft,
+														candidate: event.target.value
+															? toLegacyApiProvider(event.target.value)
+															: undefined,
+													})
+												}
+												value={candidate ?? ""}>
+												<option value="">Choose a replacement…</option>
+												{addableProviders.map(([id, name]) => (
+													<option key={id} value={id}>
+														{[name, optionStatus(id)].filter(Boolean).join(" · ")}
+													</option>
+												))}
+											</select>
+											<div aria-live="polite" className="break-words text-description">
+												{candidate &&
+													(candidate === activeProvider ? (
+														"The current provider is skipped during failover."
+													) : !candidateStatus ? (
+														"Replacement status unknown."
+													) : !candidateStatus.hasCredentials ? (
+														"Missing credentials. This backup will be skipped."
+													) : (
+														<>
+															Model <code>{candidateStatus.modelId || "unknown"}</code>
+															{candidateRetryAt !== undefined && (
+																<ProviderCooldown
+																	now={now}
+																	retryAt={candidateRetryAt}
+																	showRetryTime
+																/>
+															)}
+														</>
+													))}
+												{canForecast && (
+													<div>
+														{forecast
+															? (forecast.retryAt
+																	? "First after cooldown"
+																	: "Next after replacement") +
+																" · " +
+																(displayNameById.get(forecast.provider) ?? forecast.provider)
+															: "No backup would be available."}
+													</div>
+												)}
+											</div>
+											<div className="flex gap-3">
+												<button
+													className="cursor-pointer text-link text-xs bg-transparent border-none p-0 hover:underline disabled:opacity-50"
+													disabled={!proposed || savingOrder}
+													onClick={() => proposed && commit(proposed)}
+													type="button">
+													Save replacement
+												</button>
+												<button
+													className="cursor-pointer text-foreground text-xs bg-transparent border-none p-0 hover:underline"
+													onClick={() => setReplacement(undefined)}
+													type="button">
+													Cancel
+												</button>
+											</div>
+										</div>
+									)}
 								</li>
 							)
 						})}
@@ -433,7 +544,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 							))}
 						</div>
 					)}
-					{!atFreeLimit && catalogError && (
+					{catalogError && (
 						<div className="mt-2 text-xs" role="alert">
 							Could not load the provider list.{" "}
 							<button
@@ -457,17 +568,7 @@ const ProviderPrioritySection: React.FC<ProviderPrioritySectionProps> = ({ rende
 								{addableProviders.map(([providerId, name]) => (
 									<SelectItem key={providerId} textValue={name} value={providerId}>
 										{name}
-										<span className="text-description">
-											{providerId === activeProvider
-												? "Current provider"
-												: activeRetryTimes.has(providerId)
-													? "On cooldown"
-													: statusById?.get(providerId)?.hasCredentials
-														? "Credentials found"
-														: statusById?.has(providerId)
-															? "No credentials"
-															: ""}
-										</span>
+										<span className="text-description">{optionStatus(providerId)}</span>
 									</SelectItem>
 								))}
 							</SelectContent>

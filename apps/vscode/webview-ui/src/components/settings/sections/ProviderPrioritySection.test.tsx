@@ -73,6 +73,97 @@ describe("Provider Priority fallback order", () => {
 		expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument()
 	})
 
+	it("replaces a provider in a full list in one save and can undo the entire swap", async () => {
+		const order: ApiProvider[] = ["nvidia", "groq", "gemini", "openrouter", "cerebras"]
+		const apiConfiguration = { actModeApiProvider: "nvidia" } as const
+		const state = { mode: "act", apiConfiguration } as const
+		setSavedOrder(order, undefined, state)
+		providerListings.mockReturnValue({
+			providers: [
+				{ id: "openai-compatible", name: "OpenAI" },
+				{ id: "groq", name: "Groq" },
+			],
+		})
+		getProviderFailoverStatus.mockResolvedValue({
+			providers: [...order, "openai"].map((providerId) => ({
+				providerId,
+				hasCredentials: true,
+				modelId: providerId + "-model",
+			})),
+		})
+		const view = openProviderPriority()
+		fireEvent.click(screen.getByRole("button", { name: "Replace groq" }))
+		const select = screen.getByRole("combobox", { name: "Replace Groq at position 2" })
+		expect(screen.getByRole("button", { name: "Save replacement" })).toBeDisabled()
+		expect(within(select).queryByRole("option", { name: /Groq/ })).not.toBeInTheDocument()
+		fireEvent.change(select, { target: { value: "openai" } })
+		expect(await screen.findByText("openai-model")).toBeVisible()
+		expect(screen.getByText("Next after replacement · OpenAI")).toBeVisible()
+		expect(getProviderFailoverStatus).toHaveBeenLastCalledWith(expect.objectContaining({ includeCatalog: true }))
+		expect(updateSettings).not.toHaveBeenCalled()
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save replacement" })))
+		const next: ApiProvider[] = ["nvidia", "openai", "gemini", "openrouter", "cerebras"]
+		expect(updateSettings).toHaveBeenCalledOnce()
+		expect(updateSettings).toHaveBeenCalledWith(
+			expect.objectContaining({ providerFailoverOrder: next, providerFailoverOrderSet: true }),
+		)
+		setSavedOrder(next, undefined, state)
+		view.rerender(<ProviderPrioritySection onOpenApiConfiguration={vi.fn()} renderSectionHeader={() => null} />)
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: "Undo" })))
+		expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({ providerFailoverOrder: order }))
+	})
+
+	it("forecasts missing credentials and cooldowns without saving the draft", async () => {
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+		setSavedOrder(
+			["groq", "gemini"],
+			{ cerebras: Date.now() + 1250 },
+			{ mode: "plan", apiConfiguration: { planModeApiProvider: "nvidia" } },
+		)
+		providerListings.mockReturnValue({
+			providers: [
+				{ id: "openai", name: "OpenAI" },
+				{ id: "cerebras", name: "Cerebras" },
+			],
+		})
+		getProviderFailoverStatus.mockResolvedValue({
+			providers: ["openai", "groq", "gemini", "cerebras"].map((providerId) => ({
+				providerId,
+				hasCredentials: providerId !== "openai",
+				modelId: providerId + "-model",
+			})),
+		})
+		openProviderPriority()
+		await act(async () => {})
+		fireEvent.click(screen.getByRole("button", { name: "Replace groq" }))
+		const select = screen.getByLabelText("Replace groq at position 1")
+		fireEvent.change(select, { target: { value: "openai" } })
+		expect(screen.getByText(/Missing credentials. This backup/)).toBeVisible()
+		expect(screen.getByText("Next after replacement · gemini")).toBeVisible()
+		fireEvent.change(select, { target: { value: "cerebras" } })
+		expect(screen.getByText("cerebras-model")).toBeVisible()
+		expect(screen.getByText("Next after replacement · gemini")).toBeVisible()
+		act(() => vi.advanceTimersByTime(1250))
+		expect(screen.getByText("Next after replacement · Cerebras")).toBeVisible()
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+		expect(screen.queryByRole("button", { name: "Save replacement" })).not.toBeInTheDocument()
+		expect(updateSettings).not.toHaveBeenCalled()
+	})
+
+	it("drops a replacement when a new saved order arrives", async () => {
+		providerListings.mockReturnValue({ providers: [{ id: "openai", name: "OpenAI" }] })
+		setSavedOrder(["groq", "gemini"])
+		const view = openProviderPriority()
+		fireEvent.click(screen.getByRole("button", { name: "Replace groq" }))
+		fireEvent.change(screen.getByLabelText("Replace groq at position 1"), { target: { value: "openai" } })
+		setSavedOrder(["gemini", "groq"])
+		await act(async () =>
+			view.rerender(<ProviderPrioritySection onOpenApiConfiguration={vi.fn()} renderSectionHeader={() => null} />),
+		)
+		expect(screen.queryByRole("button", { name: "Save replacement" })).not.toBeInTheDocument()
+		expect(updateSettings).not.toHaveBeenCalled()
+	})
+
 	it("checks no additional providers when the list is full", async () => {
 		providerListings.mockReturnValue({ providers: [{ id: "openai", name: "OpenAI" }] })
 		openProviderPriority()

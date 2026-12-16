@@ -58,6 +58,8 @@ After copying `.env.example` to `.env`, run `bun run protos` from `apps/vscode`.
 3. Open **Settings → Provider Priority**. If you have an empty slot, **Ready to add** suggests configured backups and shows their models. Use **Add a provider** to browse the full list.
 4. Move your preferred backups to the top and check the model beside **Next available fallback**. Use **Undo** to reverse the last saved list change while the panel is open.
 
+**All five slots full?** Select **Replace** on a row, choose a provider and check its model and cooldown. The preview shows which backup would be next. **Save replacement** keeps the same position. **Cancel** leaves the list untouched.
+
 **Backups in Plan** or **Backups in Act** counts the providers available for that mode, excluding your current provider. For example, if Groq is cooling down and Gemini has a key, you’ll see **1 ready · 1 on cooldown**. Switch modes to compare the saved models.
 
 The preview checks local credentials and known cooldowns. It sends no test requests, so a ready provider may still have a quota or connection issue. If the check is incomplete, select **Check again**.
