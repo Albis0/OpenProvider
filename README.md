@@ -73,6 +73,8 @@ OpenProvider skips providers without credentials and those still cooling down. I
 
 **All backups busy?** Chat shows the earliest retry time in your local time zone. Expand **Other backups** to compare countdowns. When several providers are ready, select **Retry with** beside the one you want. This switches the active provider and keeps your saved priority order. A countdown reaching zero never sends a request on its own.
 
+Check the model shown beside each backup before retrying. **Model unknown** means OpenProvider could not determine the model in advance. If the displayed model changes before a manual retry starts, OpenProvider stops the retry so you can review the selection.
+
 The countdown uses the provider's retry time or a two-minute fallback. It survives a window reload in the same workspace and clears after a successful turn.
 
 **History unavailable?** If the chat has a conversation and OpenProvider can't load it for a switch, the current session stays open and chat shows an error.

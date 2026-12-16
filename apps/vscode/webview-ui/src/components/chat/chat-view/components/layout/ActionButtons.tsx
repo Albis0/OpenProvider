@@ -158,13 +158,15 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 				<ProviderRecoveryAction
 					disabled={!canInteract}
 					key={`${recovery.taskId}:${recovery.turnSeq}`}
-					onRetry={(providerId) =>
+					modelIds={recovery.modelIds}
+					onRetry={(providerId, expectedModelId) =>
 						runAction(() =>
 							TaskServiceClient.retryWithProvider(
 								RetryWithProviderRequest.create({
 									taskId: recovery.taskId,
 									turnSeq: recovery.turnSeq,
 									providerId,
+									expectedModelId,
 								}),
 							),
 						)

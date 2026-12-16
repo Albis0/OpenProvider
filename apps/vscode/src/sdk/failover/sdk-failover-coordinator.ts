@@ -210,15 +210,52 @@ export class SdkFailoverCoordinator {
 		return order.filter((provider) => recovery.providers.includes(provider) && this.options.hasCredentials(provider, config))
 	}
 
-	async retryWithBackup(taskId: string, providerId: string, resume: () => boolean): Promise<boolean> {
+	/** Preview the same saved selections as a real switch without exposing provider configuration. */
+	getRecoveryOptions(taskId: string): { providers: ApiProvider[]; modelIds: Record<string, string> } | undefined {
+		const recovery = this.recovery
+		if (!recovery) {
+			return undefined
+		}
+		const config = this.options.getApiConfiguration()
+		const providers: ApiProvider[] = []
+		const modelIds: Record<string, string> = {}
+		for (const provider of this.getRecoveryProviders(taskId)) {
+			try {
+				const { modelId } = this.planSwitch(provider, recovery.mode, config)
+				if (modelId) {
+					modelIds[provider] = modelId
+				}
+				providers.push(provider)
+			} catch (error) {
+				Logger.warn(`[Failover] Could not prepare a retry with ${provider}:`, error)
+			}
+		}
+		return providers.length ? { providers, modelIds } : undefined
+	}
+
+	async retryWithBackup(
+		taskId: string,
+		providerId: string,
+		resume: () => boolean,
+		{ expectedModelId, isCurrentTurn }: { expectedModelId?: string; isCurrentTurn?: () => boolean } = {},
+	): Promise<boolean> {
 		const provider = toLegacyApiProvider(providerId)
 		const recovery = this.recovery
-		if (!recovery || !this.getRecoveryProviders(taskId).includes(provider) || this.readCooldowns().has(provider)) {
+		if (
+			!recovery ||
+			isCurrentTurn?.() === false ||
+			!this.getRecoveryProviders(taskId).includes(provider) ||
+			this.readCooldowns().has(provider)
+		) {
+			return false
+		}
+		const plan = this.planSwitch(provider, recovery.mode, this.options.getApiConfiguration())
+		// The webview can still show an earlier selection. Keep recovery available for the refreshed preview.
+		if (plan.modelId !== (expectedModelId || undefined)) {
 			return false
 		}
 		this.beginTurn()
-		const attempt = { failedProviderId: recovery.active, summary: "Retrying the interrupted request." }
-		const plan = this.planSwitch(provider, recovery.mode, this.options.getApiConfiguration())
+		const attempt = { failedProviderId: recovery.active, summary: "Retrying the interrupted request.", isCurrentTurn }
 		return this.switchTo(plan, attempt, resume, "manual")
 	}
 
@@ -503,8 +540,12 @@ export class SdkFailoverCoordinator {
 				if (authorization === "automatic" && policy === "ask") {
 					failureReason = "The switching mode changed to Ask first. Review the selected provider, then select Retry."
 				} else if (
-					authorization === "confirmed" &&
-					(this.options.resolveSwitchModel?.(provider, mode, config) || undefined) !== modelId
+					authorization !== "automatic" &&
+					((this.options.resolveSwitchModel?.(provider, mode, config) || undefined) !== modelId ||
+						(authorization === "manual" &&
+							modelId &&
+							this.options.getSessionModelId &&
+							this.options.getSessionModelId() !== modelId))
 				) {
 					failureReason = `The fallback model for ${provider} changed before the retry. Review the model, then select Retry.`
 				} else if (resume()) {
@@ -515,9 +556,9 @@ export class SdkFailoverCoordinator {
 		} catch (error) {
 			Logger.error(`[Failover] resume on ${provider} failed:`, error)
 		}
-		if (attempt.onResumeFailed && attempt.isCurrentTurn?.() !== false) {
+		if ((attempt.onResumeFailed || authorization === "manual") && attempt.isCurrentTurn?.() !== false) {
 			this.announce(failureReason)
-			attempt.onResumeFailed()
+			attempt.onResumeFailed?.()
 		}
 		return false
 	}

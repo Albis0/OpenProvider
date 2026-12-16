@@ -150,7 +150,12 @@ describe("ActionButtons", () => {
 			const local = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" })
 			mockTurnState.mockReturnValue({ phase: "error", anchorTs: 2, seq: 9 })
 			mockCooldownState.mockReturnValue({
-				providerRecovery: { taskId: "task-1", turnSeq: 9, providers: ["gemini", "cerebras", "groq"] },
+				providerRecovery: {
+					taskId: "task-1",
+					turnSeq: 9,
+					providers: ["gemini", "cerebras", "groq"],
+					modelIds: { groq: "groq-model", gemini: "gemini-model" },
+				},
 				providerRetryAt: { gemini: start + 5000, cerebras: start + 1750, groq: start + 250 },
 			})
 			const task: ClineMessage = { ts: 1, type: "say", say: "task" }
@@ -164,13 +169,16 @@ describe("ActionButtons", () => {
 			const { rerender } = render(<ActionButtons {...props} />)
 			const toggle = screen.getByRole("button", { name: "Other backups (2)" })
 			expect(toggle).toHaveAttribute("aria-expanded", "false")
+			expect(screen.getByText("groq-model")).toBeVisible()
 			expect(screen.getByText(`Retry after ${local.format(start + 250)}`)).toBeVisible()
 			fireEvent.click(toggle)
 			expect(toggle).toHaveAttribute("aria-expanded", "true")
 			const list = within(screen.getByRole("list", { name: "Other backups" }))
 			const rows = list.getAllByRole("listitem")
 			expect(rows[0]).toHaveTextContent("cerebras")
+			expect(rows[0]).toHaveTextContent("Model unknown")
 			expect(rows[1]).toHaveTextContent("gemini")
+			expect(rows[1]).toHaveTextContent("gemini-model")
 			expect(list.getByText(`Retry after ${local.format(start + 1750)}`)).toBeVisible()
 			expect(list.getByText(`Retry after ${local.format(start + 5000)}`)).toBeVisible()
 			act(() => vi.advanceTimersByTime(249))
@@ -185,7 +193,7 @@ describe("ActionButtons", () => {
 			await act(async () => fireEvent.click(list.getByRole("button", { name: "Retry with groq" })))
 			expect(retryWithProvider).toHaveBeenCalledOnce()
 			expect(retryWithProvider).toHaveBeenCalledWith(
-				expect.objectContaining({ taskId: "task-1", turnSeq: 9, providerId: "groq" }),
+				expect.objectContaining({ taskId: "task-1", turnSeq: 9, providerId: "groq", expectedModelId: "groq-model" }),
 			)
 			expect(screen.getByRole("button", { name: "Retry with cerebras" })).toBeDisabled()
 			expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled()
@@ -203,6 +211,42 @@ describe("ActionButtons", () => {
 			mockCooldownState.mockReset()
 			mockTurnState.mockReset()
 			vi.useRealTimers()
+		}
+	})
+
+	it("asks for a fresh retry if the model changed after the button was rendered", async () => {
+		try {
+			mockTurnState.mockReturnValue({ phase: "error", anchorTs: 2, seq: 12 })
+			const selectModel = (model: string) =>
+				mockCooldownState.mockReturnValue({
+					providerRecovery: { taskId: "task-1", turnSeq: 12, providers: ["groq"], modelIds: { groq: model } },
+				})
+			selectModel("old-model")
+			const task: ClineMessage = { ts: 1, type: "say", say: "task" }
+			const props = {
+				chatState: makeChatState(),
+				messageHandlers: { executeButtonAction: vi.fn() } as unknown as MessageHandlers,
+				messages: [task],
+				mode: "act" as const,
+				task,
+			}
+			const { rerender } = render(<ActionButtons {...props} />)
+			retryWithProvider.mockRejectedValueOnce(new Error("model changed"))
+			await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry with groq" })))
+			selectModel("new-model")
+			rerender(<ActionButtons {...props} />)
+			expect(screen.getByRole("alert")).toHaveTextContent("The model changed")
+			expect(screen.getByText("new-model")).toBeVisible()
+			expect(retryWithProvider).toHaveBeenCalledOnce()
+			expect(retryWithProvider).toHaveBeenCalledWith(expect.objectContaining({ expectedModelId: "old-model" }))
+			retryWithProvider.mockResolvedValueOnce({})
+			await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry with groq" })))
+			expect(retryWithProvider).toHaveBeenLastCalledWith(expect.objectContaining({ expectedModelId: "new-model" }))
+			expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+		} finally {
+			retryWithProvider.mockReset()
+			mockCooldownState.mockReset()
+			mockTurnState.mockReset()
 		}
 	})
 

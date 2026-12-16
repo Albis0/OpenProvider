@@ -52,7 +52,7 @@ export interface ExtensionState {
 	/** Rate-limit cooldown deadlines by provider ID, in epoch milliseconds. */
 	providerRetryAt?: Record<string, number>
 	/** Backups offered for this task's current failed turn. */
-	providerRecovery?: { taskId: string; turnSeq: number; providers: ApiProvider[] } | null
+	providerRecovery?: { taskId: string; turnSeq: number; providers: ApiProvider[]; modelIds?: Record<string, string> } | null
 	mode: Mode
 	clineMessages: ClineMessage[]
 	checkpointRestoreInput?: {

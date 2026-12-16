@@ -128,6 +128,8 @@ message RetryWithProviderRequest {
   string task_id = 2;
   int64 turn_seq = 3;
   string provider_id = 4;
+  // Model shown beside the retry action. Empty when no model was resolved.
+  string expected_model_id = 5;
 }
 
 // Request for editing a past user message and regenerating the conversation after it

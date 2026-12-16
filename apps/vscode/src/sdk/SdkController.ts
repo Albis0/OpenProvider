@@ -1441,13 +1441,13 @@ export class Controller {
 		await this.followups.askResponse(prompt, images, files, this.task?.taskState?.askResponse, turnStateBefore.phase)
 	}
 
-	async retryWithProvider(taskId: string, turnSeq: number, providerId: string): Promise<void> {
+	async retryWithProvider(taskId: string, turnSeq: number, providerId: string, expectedModelId: string): Promise<void> {
 		const isCurrentTurn = () => {
 			const turn = this.turnStateTracker.get()
 			return this.task?.taskId === taskId && turn.phase === "error" && turn.seq === turnSeq
 		}
 		const resume = () => isCurrentTurn() && this.resumeOnProvider(providerId)
-		const resumed = isCurrentTurn() && (await this.failover.retryWithBackup(taskId, providerId, resume))
+		const resumed = await this.failover.retryWithBackup(taskId, providerId, resume, { expectedModelId, isCurrentTurn })
 		await this.postStateToWebview().catch((error) => Logger.warn("[SdkController] Failed to post fallback retry:", error))
 		if (!resumed) {
 			throw new Error("This fallback is no longer available for the failed turn.")
@@ -2174,15 +2174,12 @@ export class Controller {
 			const minter = this.messageTranslatorState.getMinter()
 			const turnState = this.turnStateTracker.get()
 			const taskId = this.task?.taskId
-			const recoveryProviders = taskId && turnState.phase === "error" ? this.failover.getRecoveryProviders(taskId) : []
+			const recovery = taskId && turnState.phase === "error" ? this.failover.getRecoveryOptions(taskId) : undefined
 			return {
 				...state,
 				providerCredentialRevision: this.providerCredentialRevision,
 				providerRetryAt: this.failover.getProviderRetryTimes(),
-				providerRecovery:
-					taskId && recoveryProviders.length > 0
-						? { taskId, turnSeq: turnState.seq, providers: recoveryProviders }
-						: null,
+				providerRecovery: taskId && recovery ? { taskId, turnSeq: turnState.seq, ...recovery } : null,
 				currentTaskItem: this.task?.taskId
 					? processedTaskHistory.find((item) => item.id === this.task?.taskId)
 					: undefined,

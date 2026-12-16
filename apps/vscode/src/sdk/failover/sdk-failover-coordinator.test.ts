@@ -385,6 +385,95 @@ describe("SdkFailoverCoordinator", () => {
 		expect(second).toEqual({ kind: "switched", to: "gemini" })
 	})
 
+	it("previews configured backup models without switching or exposing credentials", async () => {
+		const { coordinator, applyApiConfiguration, getConfig } = makeCoordinator({
+			order: ["nvidia", "groq", "gemini", "cerebras"],
+			now: () => 1000,
+			cooldownStorage: { read: () => ({ groq: 5000, gemini: 6000, cerebras: 7000 }), write: vi.fn() },
+			resolveSwitchModel: (provider, mode, config) => {
+				if (provider === "cerebras") {
+					throw new Error("unavailable model settings")
+				}
+				return provider === "groq" ? `${mode}-${config.actModeApiProvider}-saved` : undefined
+			},
+		})
+		await coordinator.handleRateLimit({ ...attempt(), taskId: "task-1" })
+		expect(coordinator.getRecoveryOptions("other")).toBeUndefined()
+		expect(coordinator.getRecoveryOptions("task-1")).toEqual({
+			providers: ["groq", "gemini"],
+			modelIds: { groq: "act-groq-saved" },
+		})
+		expect(getConfig().actModeApiProvider).toBe("nvidia")
+		expect(applyApiConfiguration).not.toHaveBeenCalled()
+	})
+
+	it("rejects a stale backup preview before changing settings and accepts a refreshed choice", async () => {
+		let now = 1000
+		let model = "before"
+		const { coordinator, applyApiConfiguration } = makeCoordinator({
+			now: () => now,
+			cooldownStorage: { read: () => ({ groq: 2000 }), write: vi.fn() },
+			resolveSwitchModel: () => model,
+			getSessionModelId: () => model,
+		})
+		await coordinator.handleRateLimit({ ...attempt(), taskId: "task-1" })
+		const preview = coordinator.getRecoveryOptions("task-1")
+		const resume = vi.fn(() => true)
+		now = 2000
+		model = "after"
+		expect(await coordinator.retryWithBackup("task-1", "groq", resume, { expectedModelId: preview?.modelIds.groq })).toBe(
+			false,
+		)
+		expect(await coordinator.retryWithBackup("task-1", "groq", resume, { expectedModelId: "" })).toBe(false)
+		expect(applyApiConfiguration).not.toHaveBeenCalled()
+		expect(resume).not.toHaveBeenCalled()
+		const updated = coordinator.getRecoveryOptions("task-1")
+		expect(updated?.modelIds.groq).toBe("after")
+		expect(await coordinator.retryWithBackup("task-1", "groq", resume, { expectedModelId: updated?.modelIds.groq })).toBe(
+			true,
+		)
+		expect(resume).toHaveBeenCalledOnce()
+	})
+
+	it.each(["settings", "runtime", "task"])("stops manual recovery if the %s changes during the rebuild", async (change) => {
+		let now = 1000
+		let model = "approved"
+		let runtime = "approved"
+		let current = true
+		let release!: () => void
+		const { coordinator, emitMessages } = makeCoordinator({
+			now: () => now,
+			cooldownStorage: { read: () => ({ groq: 2000 }), write: vi.fn() },
+			resolveSwitchModel: () => model,
+			getSessionModelId: () => runtime,
+			pendingRebuild: new Promise<void>((resolve) => {
+				release = resolve
+			}),
+		})
+		await coordinator.handleRateLimit({ ...attempt(), taskId: "task-1" })
+		emitMessages.mockClear()
+		now = 2000
+		const resume = vi.fn(() => true)
+		const retry = coordinator.retryWithBackup("task-1", "groq", resume, {
+			expectedModelId: "approved",
+			isCurrentTurn: () => current,
+		})
+		if (change === "runtime") runtime = "different"
+		if (change === "settings") model = "different"
+		if (change === "task") current = false
+		release()
+		expect(await retry).toBe(false)
+		expect(resume).not.toHaveBeenCalled()
+		if (change === "task") {
+			expect(emitMessages).not.toHaveBeenCalled()
+		} else {
+			expect(JSON.parse(emitMessages.mock.calls[0][0][0].text)).toMatchObject({
+				unavailable: true,
+				summary: expect.stringContaining("fallback model for groq changed"),
+			})
+		}
+	})
+
 	it("asks before switching in ask mode", async () => {
 		const { coordinator, askQuestion, resumeTurn, emitMessages } = makeCoordinator({
 			mode: "ask",

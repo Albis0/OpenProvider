@@ -7,13 +7,14 @@ import { ProviderCooldown, useCooldownClock } from "./ProviderCooldown"
 
 interface ProviderRecoveryActionProps {
 	providers: readonly ApiProvider[]
+	modelIds?: Record<string, string>
 	retryTimes?: Record<string, number>
 	disabled: boolean
-	onRetry: (provider: ApiProvider) => Promise<void>
+	onRetry: (provider: ApiProvider, expectedModelId: string) => Promise<void>
 }
 
-export function ProviderRecoveryAction({ providers, retryTimes, disabled, onRetry }: ProviderRecoveryActionProps) {
-	const [retryFailedFor, setRetryFailedFor] = useState<ApiProvider>()
+export function ProviderRecoveryAction({ providers, modelIds, retryTimes, disabled, onRetry }: ProviderRecoveryActionProps) {
+	const [failed, setFailed] = useState<{ provider: ApiProvider; modelId: string }>()
 	const [expanded, setExpanded] = useState(false)
 	const listId = useId()
 	const now = useCooldownClock(providers.map((provider) => retryTimes?.[provider] ?? 0))
@@ -23,14 +24,30 @@ export function ProviderRecoveryAction({ providers, retryTimes, disabled, onRetr
 	}
 
 	const renderOption = ({ provider, retryAt }: FallbackOption) => {
+		const modelId = modelIds?.[provider] ?? ""
+		const descriptionId = `${listId}-model-${provider}`
+		const model = (
+			<div className="max-w-full break-all text-xs text-description" id={descriptionId}>
+				{modelId ? (
+					<>
+						Model <code>{modelId}</code>
+					</>
+				) : (
+					"Model unknown"
+				)}
+			</div>
+		)
 		if (retryAt !== undefined) {
 			return (
-				<ProviderCooldown
-					label={provider === next.provider ? `Earliest fallback · ${provider}` : provider}
-					now={now}
-					retryAt={retryAt}
-					showRetryTime
-				/>
+				<>
+					<ProviderCooldown
+						label={provider === next.provider ? `Earliest fallback · ${provider}` : provider}
+						now={now}
+						retryAt={retryAt}
+						showRetryTime
+					/>
+					{model}
+				</>
 			)
 		}
 
@@ -38,20 +55,24 @@ export function ProviderRecoveryAction({ providers, retryTimes, disabled, onRetr
 			<div className="flex flex-col items-start gap-1">
 				<VSCodeButton
 					appearance="secondary"
+					aria-describedby={descriptionId}
 					disabled={disabled}
 					onClick={async () => {
-						setRetryFailedFor(undefined)
+						setFailed(undefined)
 						try {
-							await onRetry(provider)
+							await onRetry(provider, modelId)
 						} catch {
-							setRetryFailedFor(provider)
+							setFailed({ provider, modelId })
 						}
 					}}>
 					Retry with {provider}
 				</VSCodeButton>
-				{retryFailedFor === provider && (
+				{model}
+				{failed?.provider === provider && (
 					<p className="m-0 text-xs text-error" role="alert">
-						Could not retry with this provider. Check Provider Priority and try again.
+						{failed.modelId !== modelId
+							? "The model changed. Review the new selection before retrying."
+							: "Could not retry with this provider. Check Provider Priority and try again."}
 					</p>
 				)}
 			</div>
