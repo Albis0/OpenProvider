@@ -624,7 +624,7 @@ export class Controller {
 			resetMessageTranslator: () => this.resetMessageTranslatorAndFence(),
 			// Also covers cancellations issued by the proxy of a task opened from history.
 			raiseCancelFence: () => {
-				this.turnStateTracker.set("resumable")
+				this.turnStateTracker.set(this.task ? "resumable" : "idle")
 				this.messageTranslatorState.clearApprovedToolMessageTs()
 				this.messageTranslatorState.getMinter().bumpEpoch()
 			},
@@ -639,6 +639,8 @@ export class Controller {
 			buildStartSessionInput,
 			createHistoryItemFromSession,
 			clearTask: () => this.clearSdkTask(),
+			getTask: () => this.task,
+			onStartFailed: () => this.turnStateTracker.set("error"),
 			setTask: (task) => {
 				this.task = task
 			},
@@ -1327,7 +1329,7 @@ export class Controller {
 		this.turnStateTracker.set("streaming")
 		// Clear the previous turn's completion signal so this turn's phase is computed fresh.
 		this.messageTranslatorState.clearTurnOutcome()
-		return this.taskStart.initTask(prompt, images, files, historyItem, taskSettings)
+		return this.followups.trackInitialSubmission(this.taskStart.initTask(prompt, images, files, historyItem, taskSettings))
 	}
 
 	async reinitExistingTaskFromId(taskId: string): Promise<void> {
@@ -1398,7 +1400,7 @@ export class Controller {
 		await this.postStateToWebview()
 	}
 
-	private clearSdkTask(): Promise<void> {
+	private clearSdkTask(): Promise<AbortSignal> {
 		this.pendingClineAuthRetryPrompt = undefined
 		this.messageTranslatorState.getMinter().bumpEpoch()
 		this.sessionRebuilds.cancel("provider")

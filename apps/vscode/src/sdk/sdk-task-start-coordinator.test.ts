@@ -54,7 +54,7 @@ describe("SdkTaskStartCoordinator", () => {
 			expect.objectContaining({ id: sessionId, task: "hello @file", modelId: "model" }),
 		)
 		expect(options.messages.appendAndEmit).toHaveBeenCalledWith(
-			[expect.objectContaining({ type: "say", say: "task", text: "hello @file" })],
+			[expect.objectContaining({ type: "say", say: "task", text: "hello @file", images: ["image.png"], files: ["a.ts"] })],
 			{ type: "status", payload: { sessionId, status: "running" } },
 		)
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
@@ -69,6 +69,90 @@ describe("SdkTaskStartCoordinator", () => {
 			["image.png"],
 			["a.ts"],
 		)
+	})
+
+	it("does not start a task superseded during setup, even when its config arrives last", async () => {
+		const { coordinator, options, state } = makeCoordinator()
+		let finish!: () => void
+		options.sessionConfigBuilder.build.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = () => resolve({ providerId: "cline", apiKey: "" })
+			}),
+		)
+		const slow = coordinator.initTask("old")
+		await vi.waitFor(() => expect(options.sessionConfigBuilder.build).toHaveBeenCalledOnce())
+		const latest = await coordinator.initTask("new")
+		finish()
+		await expect(slow).resolves.toBeUndefined()
+		expect(options.emitClineAuthError).not.toHaveBeenCalled()
+		expect(options.sessions.startNewSession).toHaveBeenCalledOnce()
+		expect(state.task?.taskId).toBe(latest)
+		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledOnce()
+		expect(options.sessions.fireAndForgetSend.mock.calls[0][2]).toBe("resolved: new")
+	})
+
+	it.each([
+		"cancel",
+		"task switch",
+		"session replacement",
+		"late failure",
+	])("drops the first prompt after %s during context expansion", async (action) => {
+		const { coordinator, options, state } = makeCoordinator()
+		options.resolveContextMentions.mockImplementationOnce(async () => {
+			if (action === "session replacement") {
+				state.session = { ...state.session! }
+			} else if (action === "task switch") {
+				state.task = { taskId: "other" }
+			} else {
+				state.preparation.abort()
+			}
+			if (action === "late failure") {
+				throw new Error("late file failure")
+			}
+			return "old file contents"
+		})
+		await expect(coordinator.initTask("read @file")).resolves.toBeUndefined()
+		expect(options.resolveContextMentions).toHaveBeenCalledOnce()
+		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
+		expect(options.captureProviderApiError).not.toHaveBeenCalled()
+		expect(options.onStartFailed).not.toHaveBeenCalled()
+		expect(options.messages.appendAndEmit).toHaveBeenCalledOnce()
+	})
+
+	it("passes the cancellation signal through startup and ignores a late SDK failure", async () => {
+		const { coordinator, options, state } = makeCoordinator()
+		options.sessions.startNewSession.mockImplementationOnce(async () => {
+			state.preparation.abort()
+			throw new Error("late startup error")
+		})
+		await expect(coordinator.initTask("hello")).resolves.toBeUndefined()
+		expect(options.sessions.startNewSession.mock.calls[0][1]).toBe(state.preparation.signal)
+		expect(options.taskHistory.updateTaskHistoryItem).not.toHaveBeenCalled()
+		expect(options.onStartFailed).not.toHaveBeenCalled()
+		expect(options.captureProviderApiError).not.toHaveBeenCalled()
+	})
+
+	it("sends the first prompt once even if history metadata and UI refresh fail", async () => {
+		const { coordinator, options, state } = makeCoordinator()
+		options.taskHistory.updateTaskHistoryItem.mockRejectedValueOnce(new Error("metadata unavailable"))
+		options.postStateToWebview.mockRejectedValueOnce(new Error("panel hidden"))
+		const id = await coordinator.initTask("hello")
+		expect(id).toBe(state.task?.taskId)
+		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledOnce()
+		expect(options.captureProviderApiError).not.toHaveBeenCalled()
+		expect(options.onStartFailed).not.toHaveBeenCalled()
+	})
+
+	it("drops an interrupted reinitialization before the host starts", async () => {
+		const { coordinator, options, state } = makeCoordinator()
+		options.taskHistory.readResumeMessages.mockImplementationOnce(async () => {
+			state.preparation.abort()
+			return []
+		})
+		await coordinator.reinitExistingTaskFromId("task-1")
+		expect(options.taskHistory.readResumeMessages).toHaveBeenCalledOnce()
+		expect(options.sessions.startNewSession).not.toHaveBeenCalled()
+		expect(options.messages.emitSessionEvents).not.toHaveBeenCalled()
 	})
 
 	it("emits a Cline auth error instead of starting when the cline provider has no token", async () => {
@@ -102,6 +186,7 @@ describe("SdkTaskStartCoordinator", () => {
 
 		expect(sessionId).toBeUndefined()
 		expect(options.emitClineAuthError).not.toHaveBeenCalled()
+		expect(options.onStartFailed).toHaveBeenCalledOnce()
 		expect(options.captureProviderApiError).toHaveBeenCalledWith({
 			sessionId: state.task?.taskId,
 			error,
@@ -164,15 +249,18 @@ describe("SdkTaskStartCoordinator", () => {
 		expect(options.getWorkspaceRoot).not.toHaveBeenCalled()
 		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/task-cwd", mode: "act" })
 		expect(options.taskHistory.readResumeMessages).toHaveBeenCalledWith("task-1", false)
-		expect(options.sessions.startNewSession).toHaveBeenCalledWith({
-			config: expect.objectContaining({ providerId: "anthropic", modelId: "model" }),
-			interactive: true,
-			initialMessages: [{ role: "user", content: "hello" }],
-			sessionMetadata: expect.objectContaining({
-				title: "old task",
-				modelId: "model",
-			}),
-		})
+		expect(options.sessions.startNewSession).toHaveBeenCalledWith(
+			{
+				config: expect.objectContaining({ providerId: "anthropic", modelId: "model" }),
+				interactive: true,
+				initialMessages: [{ role: "user", content: "hello" }],
+				sessionMetadata: expect.objectContaining({
+					title: "old task",
+					modelId: "model",
+				}),
+			},
+			state.preparation.signal,
+		)
 		expect(state.task?.taskId).toBe("session-123")
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
 	})
@@ -209,7 +297,11 @@ describe("SdkTaskStartCoordinator", () => {
 })
 
 function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
-	const state: { task?: { taskId: string } } = {}
+	const state: {
+		task?: { taskId: string }
+		session?: { startResult: { sessionId: string } }
+		preparation: AbortController
+	} = { preparation: new AbortController() }
 	const config = input.config ?? {
 		providerId: "anthropic",
 		modelId: "model",
@@ -231,10 +323,13 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 			getGlobalSettingsKey: vi.fn(() => input.mode ?? "act"),
 		} as unknown as StateManager,
 		sessions: {
-			startNewSession: vi.fn((startInput?: { config?: { sessionId?: string } }) => ({
-				startResult: { sessionId: startInput?.config?.sessionId ?? "session-123" },
-				sdkHost,
-			})),
+			startNewSession: vi.fn((startInput?: { config?: { sessionId?: string } }) => {
+				const startResult = { sessionId: startInput?.config?.sessionId ?? "session-123" }
+				state.session = { startResult }
+				return { startResult, sdkHost }
+			}),
+			getActiveSession: vi.fn(() => state.session),
+			setRunning: vi.fn(),
 			fireAndForgetSend: vi.fn(),
 		},
 		messages: {
@@ -265,7 +360,13 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 			modelId,
 			cwdOnTaskInitialization: cwd,
 		})),
-		clearTask: vi.fn().mockResolvedValue(undefined),
+		clearTask: vi.fn(async () => {
+			state.preparation.abort()
+			state.preparation = new AbortController()
+			return state.preparation.signal
+		}),
+		getTask: vi.fn(() => state.task),
+		onStartFailed: vi.fn(),
 		setTask: vi.fn((task) => {
 			state.task = task as { taskId: string } | undefined
 		}),

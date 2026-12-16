@@ -49,6 +49,15 @@ describe("SdkTaskControlCoordinator", () => {
 		expect(order).toEqual(["fence", "abort"])
 	})
 
+	it("refreshes the UI when the first task is cancelled before its proxy exists", async () => {
+		const { coordinator, options } = makeCoordinator()
+		await coordinator.cancelTask()
+		expect(options.cancelPendingFollowups).toHaveBeenCalledOnce()
+		expect(options.raiseCancelFence).toHaveBeenCalledOnce()
+		expect(options.messages.appendAndEmit).not.toHaveBeenCalled()
+		expect(options.postStateToWebview).toHaveBeenCalledOnce()
+	})
+
 	it("cancels a history resume before a session exists and refreshes the footer", async () => {
 		const { coordinator, options } = makeCoordinator({ task: makeTask("history") })
 		await coordinator.cancelTask()
@@ -89,6 +98,23 @@ describe("SdkTaskControlCoordinator", () => {
 		expect(options.messages.cancelPendingSave).toHaveBeenCalledOnce()
 		expect(task.messageStateHandler.clear).toHaveBeenCalledOnce()
 		expect(state.task).toBeUndefined()
+		expect(options.resetMessageTranslator).toHaveBeenCalledOnce()
+	})
+
+	it("captures the start signal before teardown and invalidates it when another task wins", async () => {
+		const { coordinator, options } = makeCoordinator()
+		const first = new AbortController()
+		const second = new AbortController()
+		vi.mocked(options.cancelPendingFollowups)
+			.mockReturnValueOnce(first.signal)
+			.mockImplementationOnce(() => {
+				first.abort()
+				return second.signal
+			})
+		const a = coordinator.clearTask()
+		const b = coordinator.clearTask()
+		expect((await a).aborted).toBe(true)
+		expect(await b).toBe(second.signal)
 		expect(options.resetMessageTranslator).toHaveBeenCalledOnce()
 	})
 
@@ -348,7 +374,7 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 			state.task = task as ReturnType<typeof makeTask> | undefined
 		}),
 		onAskResponse: vi.fn().mockResolvedValue(undefined),
-		cancelPendingFollowups: vi.fn(),
+		cancelPendingFollowups: vi.fn(() => new AbortController().signal),
 		setHistoryPhase: vi.fn(),
 		resetMessageTranslator: vi.fn(),
 		raiseCancelFence: vi.fn(),

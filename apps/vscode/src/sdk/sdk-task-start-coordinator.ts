@@ -42,8 +42,10 @@ export interface SdkTaskStartCoordinatorOptions {
 		},
 	) => StartInput
 	createHistoryItemFromSession: (sessionId: string, prompt: string, modelId?: string, cwd?: string) => HistoryItem
-	clearTask: () => Promise<void>
+	clearTask: () => Promise<AbortSignal>
+	getTask: () => TaskProxy | undefined
 	setTask: (task: TaskProxy | undefined) => void
+	onStartFailed: () => void
 	onAskResponse: (text?: string, images?: string[], files?: string[]) => Promise<void>
 	onCancelTask: () => Promise<void>
 	getWorkspaceRoot: () => Promise<string>
@@ -68,10 +70,19 @@ export class SdkTaskStartCoordinator {
 		let taskSessionId: string | undefined
 		let providerId: string | undefined
 		let modelId: string | undefined
+		let signal: AbortSignal | undefined
+		let task: TaskProxy | undefined
+		let session: ReturnType<SdkSessionLifecycle["getActiveSession"]>
+		const superseded = () =>
+			signal?.aborted ||
+			(task && this.options.getTask() !== task) ||
+			(session && this.options.sessions.getActiveSession() !== session)
 		try {
-			await this.options.clearTask()
+			signal = await this.options.clearTask()
+			signal.throwIfAborted()
 
 			const cwd = await this.options.getWorkspaceRoot()
+			signal.throwIfAborted()
 			const mode = this.getCurrentMode()
 			Logger.log(`[SdkController] Building session config: mode=${mode}, cwd=${cwd}`)
 			const config = await this.options.sessionConfigBuilder.build({
@@ -83,6 +94,7 @@ export class SdkTaskStartCoordinator {
 				cwd,
 				mode,
 			})
+			signal.throwIfAborted()
 			providerId = config.providerId
 			modelId = config.modelId
 
@@ -116,10 +128,14 @@ export class SdkTaskStartCoordinator {
 				mode,
 			})
 
-			const task = this.createAndSetTask(taskSessionId)
-			this.emitInitialTaskMessage(taskSessionId, prompt ?? "")
+			task = this.createAndSetTask(taskSessionId)
+			this.emitInitialTaskMessage(taskSessionId, prompt ?? "", images, files)
 
-			const { startResult, sdkHost } = await this.options.sessions.startNewSession(startInput)
+			const { startResult, sdkHost } = await this.options.sessions.startNewSession(startInput, signal)
+			session = this.options.sessions.getActiveSession()
+			if (superseded() || !session || session.startResult !== startResult) {
+				return undefined
+			}
 			if (startResult.sessionId !== taskSessionId) {
 				Logger.warn(
 					`[SdkController] SDK returned session id ${startResult.sessionId} after requested id ${taskSessionId}`,
@@ -134,18 +150,40 @@ export class SdkTaskStartCoordinator {
 				configWithSessionId.modelId,
 				cwd,
 			)
-			await this.options.taskHistory.updateTaskHistoryItem(newHistoryItem)
-			await this.options.postStateToWebview()
+			// The SDK session already exists. A failed metadata or UI refresh must
+			// not turn an authorized first send into a provider failure.
+			await this.options.taskHistory
+				.updateTaskHistoryItem(newHistoryItem)
+				.catch((error) => Logger.warn("[SdkController] Failed to update initial task metadata:", error))
+			if (superseded()) {
+				return undefined
+			}
+			await this.options
+				.postStateToWebview()
+				.catch((error) => Logger.warn("[SdkController] Failed to post initial task:", error))
+			if (superseded()) {
+				return undefined
+			}
 
 			if (prompt?.trim() || images?.length || files?.length) {
 				Logger.log(`[SdkController] Sending prompt to session: ${taskSessionId}`)
 				const resolvedTask = await this.options.resolveContextMentions(prompt || "")
+				if (superseded()) {
+					return undefined
+				}
 				this.options.sessions.fireAndForgetSend(sdkHost, taskSessionId, resolvedTask, images, files)
 			}
 
 			Logger.log(`[SdkController] Task initialized: ${taskSessionId}`)
 			return taskSessionId
 		} catch (error) {
+			if (superseded()) {
+				return undefined
+			}
+			if (session) {
+				this.options.sessions.setRunning(false)
+			}
+			this.options.onStartFailed()
 			this.options.captureProviderApiError?.({
 				sessionId: taskSessionId,
 				error,
@@ -163,10 +201,13 @@ export class SdkTaskStartCoordinator {
 	}
 
 	async reinitExistingTaskFromId(taskId: string): Promise<void> {
+		let signal: AbortSignal | undefined
 		try {
-			await this.options.clearTask()
+			signal = await this.options.clearTask()
+			signal.throwIfAborted()
 
 			const historyItem = await this.options.taskHistory.findHistoryItem(taskId)
+			signal.throwIfAborted()
 			if (!historyItem) {
 				Logger.error(`[SdkController] Task not found in history: ${taskId}`)
 				return
@@ -176,26 +217,35 @@ export class SdkTaskStartCoordinator {
 				{ cwd: historyItem.cwdOnTaskInitialization, workspaceRoot: historyItem.workspaceRoot },
 				this.options.getWorkspaceRoot,
 			)
+			signal.throwIfAborted()
 			const config = await this.options.sessionConfigBuilder.build({
 				...workspace,
 				mode: "act",
 			})
 
+			signal.throwIfAborted()
 			const initialMessages = await this.options.taskHistory.readResumeMessages(taskId, !!historyItem.isLegacy)
+			signal.throwIfAborted()
 
-			const { startResult } = await this.options.sessions.startNewSession({
-				config,
-				interactive: true,
-				...(initialMessages ? { initialMessages } : {}),
-				sessionMetadata: historyItemToSessionMetadata(historyItem, config.modelId),
-			})
+			const { startResult } = await this.options.sessions.startNewSession(
+				{
+					config,
+					interactive: true,
+					...(initialMessages ? { initialMessages } : {}),
+					sessionMetadata: historyItemToSessionMetadata(historyItem, config.modelId),
+				},
+				signal,
+			)
 
+			signal.throwIfAborted()
 			this.createAndSetTask(startResult.sessionId)
 			await this.options.postStateToWebview()
 
 			Logger.log(`[SdkController] Task resumed: ${taskId} → ${startResult.sessionId}`)
 		} catch (error) {
-			this.handleReinitError(taskId, error)
+			if (!signal?.aborted) {
+				this.handleReinitError(taskId, error)
+			}
 		}
 	}
 
@@ -214,12 +264,14 @@ export class SdkTaskStartCoordinator {
 		return task
 	}
 
-	private emitInitialTaskMessage(sessionId: string, task: string): void {
+	private emitInitialTaskMessage(sessionId: string, task: string, images?: string[], files?: string[]): void {
 		const taskMessage: ClineMessage = {
 			ts: Date.now(),
 			type: "say",
 			say: "task",
 			text: task,
+			images,
+			files,
 			partial: false,
 		}
 		this.options.messages.appendAndEmit([taskMessage], {

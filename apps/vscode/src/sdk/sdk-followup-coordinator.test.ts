@@ -139,6 +139,60 @@ describe("SdkFollowupCoordinator", () => {
 		expect(options.sessions.fireAndForgetSend.mock.calls[0][2]).toBe("resolved: new")
 	})
 
+	it("keeps follow-ups behind the first prompt until it is dispatched", async () => {
+		const activeSession = makeActiveSession({ isRunning: true })
+		const { coordinator, options } = makeCoordinator({ activeSession, task: makeTask("session-123") })
+		let release!: (value: string) => void
+		const initial = coordinator.trackInitialSubmission(
+			new Promise<string>((resolve) => {
+				release = resolve
+			}),
+		)
+		const second = coordinator.askResponse("second")
+		const third = coordinator.askResponse("third")
+		await Promise.resolve()
+		expect(options.resolveContextMentions).not.toHaveBeenCalled()
+		expect(options.sessions.startNewSession).not.toHaveBeenCalled()
+		release("session-123")
+		await Promise.all([initial, second, third])
+		expect(options.sessions.fireAndForgetSend.mock.calls.map((args) => [args[2], args[5]])).toEqual([
+			["resolved: second", "queue"],
+			["resolved: third", "queue"],
+		])
+	})
+
+	it("drops a follow-up waiting for a cancelled first message and releases the next submission", async () => {
+		const activeSession = makeActiveSession({ isRunning: true })
+		const { coordinator, options } = makeCoordinator({ activeSession, task: makeTask("session-123") })
+		const signal = coordinator.cancelPending()
+		let release!: () => void
+		const initial = coordinator.trackInitialSubmission(
+			new Promise<undefined>((resolve) => {
+				release = () => resolve(undefined)
+			}),
+		)
+		const waiting = coordinator.askResponse("waiting")
+		const fresh = coordinator.cancelPending()
+		expect(signal.aborted).toBe(true)
+		expect(fresh.aborted).toBe(false)
+		// Both calls settle even though the original file read has not finished.
+		await Promise.all([initial, waiting])
+		await coordinator.askResponse("new")
+		release()
+		expect(options.sessions.fireAndForgetSend).toHaveBeenCalledOnce()
+		expect(options.sessions.fireAndForgetSend.mock.calls[0][2]).toBe("resolved: new")
+	})
+
+	it("reports failed startup to waiting submissions without starting another session", async () => {
+		const { coordinator, options } = makeCoordinator({ task: makeTask("session-123") })
+		const initial = coordinator.trackInitialSubmission(Promise.resolve(undefined))
+		const waiting = coordinator.askResponse("waiting")
+		await initial
+		await expect(waiting).rejects.toThrow("initial message")
+		expect(options.sessions.startNewSession).not.toHaveBeenCalled()
+		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
+	})
+
 	it("drops a cancelled file lookup and its waiting sibling without delaying the next message", async () => {
 		const activeSession = makeActiveSession({ isRunning: true })
 		const { coordinator, options } = makeCoordinator({ activeSession, task: makeTask("session-123") })

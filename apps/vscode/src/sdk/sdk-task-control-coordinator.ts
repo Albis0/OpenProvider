@@ -15,7 +15,7 @@ export interface SdkTaskControlCoordinatorOptions {
 	getTask: () => TaskProxy | undefined
 	setTask: (task: TaskProxy | undefined) => void
 	onAskResponse: (text?: string, images?: string[], files?: string[]) => Promise<void>
-	cancelPendingFollowups: () => void
+	cancelPendingFollowups: () => AbortSignal
 	setHistoryPhase: (phase: "completed" | "resumable") => void
 	resetMessageTranslator: () => void
 	postStateToWebview: () => Promise<void>
@@ -42,10 +42,8 @@ export class SdkTaskControlCoordinator {
 		const activeSession = this.options.sessions.getActiveSession()
 		this.options.raiseCancelFence?.()
 		if (!activeSession) {
-			// History resumes may still be preparing the prompt or starting the host.
-			if (task) {
-				await this.options.postStateToWebview()
-			}
+			// During setup there may be neither a task proxy nor an SDK session yet.
+			await this.options.postStateToWebview()
 			return
 		}
 
@@ -80,16 +78,17 @@ export class SdkTaskControlCoordinator {
 		Logger.log(`[SdkController] Task cancelled: ${sessionId}`)
 	}
 
-	async clearTask(): Promise<void> {
+	async clearTask(): Promise<AbortSignal> {
 		this.historyRequest++
 		const task = this.options.getTask()
-		this.options.cancelPendingFollowups()
+		// Capture before awaiting teardown. A second start can supersede this one during the wait.
+		const signal = this.options.cancelPendingFollowups()
 		this.options.interactions.clearPending("Task cleared")
 
 		await this.options.sessions.endActiveSession("clearTask")
 
-		if (this.options.getTask() !== task) {
-			return
+		if (signal.aborted || this.options.getTask() !== task) {
+			return signal.aborted ? signal : AbortSignal.abort()
 		}
 		if (task) {
 			// SDK session persistence owns conversation history. Do not write classic
@@ -100,6 +99,7 @@ export class SdkTaskControlCoordinator {
 		}
 
 		this.options.resetMessageTranslator()
+		return signal
 	}
 
 	/** A superseded request returns no item so the caller can skip navigation. */

@@ -44,15 +44,40 @@ export class SdkFollowupCoordinator {
 	// Only serialize preparation through dispatch. Approval answers must bypass this wait.
 	private submissions = new WeakMap<TaskProxy, Promise<void>>()
 	private preparation = new AbortController()
+	private initialSubmission?: Promise<string | undefined>
 
 	constructor(private readonly options: SdkFollowupCoordinatorOptions) {}
 
-	/** SDK abort only covers messages that have already reached the host. */
-	cancelPending(): void {
+	/** Cancel unsent work, then share the next signal with task startup. */
+	cancelPending(): AbortSignal {
 		this.preparation.abort()
 		this.preparation = new AbortController()
+		this.initialSubmission = undefined
 		// A new submission must not wait on a cancelled file read.
 		this.submissions = new WeakMap()
+		return this.preparation.signal
+	}
+
+	/** Startup resolves on first dispatch, without waiting for the model's response. */
+	async trackInitialSubmission(start: Promise<string | undefined>): Promise<string | undefined> {
+		// A slow file read may finish long after cancellation. Release the UI and
+		// queued callers immediately while the startup signal prevents a late send.
+		const { signal } = this.preparation
+		let cancel!: () => void
+		const cancelled = new Promise<undefined>((resolve) => {
+			cancel = () => resolve(undefined)
+		})
+		signal.addEventListener("abort", cancel, { once: true })
+		const pending = Promise.race([start, cancelled])
+		this.initialSubmission = pending
+		try {
+			return await pending
+		} finally {
+			signal.removeEventListener("abort", cancel)
+			if (this.initialSubmission === pending) {
+				this.initialSubmission = undefined
+			}
+		}
 	}
 
 	async askResponse(
@@ -72,7 +97,14 @@ export class SdkFollowupCoordinator {
 
 		const task = this.options.getTask()
 		const { signal } = this.preparation
+		const initial = this.initialSubmission
 		const submit = async () => {
+			if (initial && !signal.aborted) {
+				const id = await initial
+				if (!signal.aborted && this.options.getTask() === task && (!id || id !== task?.taskId)) {
+					throw new Error("The initial message could not be sent. Please retry the task.")
+				}
+			}
 			if (signal.aborted || this.options.getTask() !== task) {
 				return
 			}
