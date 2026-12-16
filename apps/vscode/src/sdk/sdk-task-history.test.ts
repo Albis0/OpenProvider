@@ -305,6 +305,14 @@ describe("SdkTaskHistory", () => {
 		expect(updateSession).not.toHaveBeenCalled()
 	})
 
+	it("returns the original workspace root alongside a nested task directory", async () => {
+		const { history } = makeHistory([makeSessionRecord("task-1", { cwd: "/repo/web", workspaceRoot: "/repo" })])
+		await expect(history.findHistoryItem("task-1")).resolves.toMatchObject({
+			cwdOnTaskInitialization: "/repo/web",
+			workspaceRoot: "/repo",
+		})
+	})
+
 	it("returns undefined when a task is missing from SDK history", async () => {
 		const { history } = makeHistory([])
 

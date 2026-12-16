@@ -207,12 +207,23 @@ export class SdkSessionLifecycle {
 
 	async restoreActiveSession(input: RestoreInput): Promise<RestoreResult> {
 		const activeSession = this.activeSession
-		if (!activeSession) {
+		if (!activeSession || activeSession.sessionId !== input.sessionId) {
 			throw new Error("No active SDK session to restore")
 		}
 
 		const sourceSessionId = activeSession.sessionId
 		const restored = await activeSession.sdkHost.restore(input)
+		if (this.activeSession !== activeSession) {
+			if (
+				restored.startResult &&
+				restored.sessionId &&
+				restored.sessionId !== this.activeSession?.sessionId &&
+				restored.sessionId !== sourceSessionId
+			) {
+				await this.trackSessionStop(activeSession.sdkHost, restored.sessionId, "supersededRestore")
+			}
+			throw new Error("The active session changed during checkpoint restore")
+		}
 		if (!restored.startResult || !restored.sessionId) {
 			return restored
 		}

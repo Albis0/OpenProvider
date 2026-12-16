@@ -106,7 +106,7 @@ import { createWorkspaceFileReadExecutor } from "./vscode-file-read-executor"
 import { VscodeSessionHost } from "./vscode-session-host"
 import type { VscodeTerminalExecutionMode } from "./vscode-terminal-execution-mode"
 import { WebviewGrpcBridge } from "./webview-grpc-bridge"
-import { resolveWorkspaceRootPath } from "./workspace-root"
+import { resolveTaskWorkspace, resolveWorkspaceRootPath, sessionWorkspace } from "./workspace-root"
 
 /**
  * Log a stub warning and return undefined.
@@ -310,7 +310,7 @@ export class Controller {
 			onConsecutiveMistakeLimitReached: (context) => this.interactions.handleConsecutiveMistakeLimitReached(context),
 		})
 		this.diffEdits = new SdkDiffEditCoordinator({
-			getCwd: () => this.getWorkspaceRoot(),
+			getCwd: () => this.getTaskWorkingDirectory(),
 			isBackgroundEditEnabled: () => !!this.stateManager.getGlobalSettingsKey("backgroundEditEnabled"),
 		})
 		this.interactions = new SdkInteractionCoordinator({
@@ -343,9 +343,8 @@ export class Controller {
 			askQuestion: (question, options, context) => this.interactions.handleAskQuestion(question, options, context),
 			editorExecutor: (input, cwd, context) => this.diffEdits.executeEditorTool(input, cwd, context),
 			applyPatchExecutor: (input, cwd, context) => this.diffEdits.executeApplyPatchTool(input, cwd, context),
-			// The SDK's built-in reader resolves relative paths against the extension
-			// host's process.cwd() (usually "/"); resolve them against the workspace instead.
-			readFileExecutor: createWorkspaceFileReadExecutor(() => this.getWorkspaceRoot()),
+			// Resolve relative reads and approval previews from the same directory as the SDK editor.
+			readFileExecutor: createWorkspaceFileReadExecutor(() => this.getTaskWorkingDirectory()),
 			onSessionEvent: (event) => {
 				this.sessionEvents.handleSessionEvent(event).catch((err) => {
 					Logger.error("[SdkController] Failed to handle session event:", err)
@@ -877,12 +876,11 @@ export class Controller {
 	 * body. Mirrors the CLI's `buildUserInputMessage`. Returns the input unchanged
 	 * if it is not a known command or expansion fails.
 	 */
-	private async resolveSlashCommands(text: string): Promise<string> {
+	private async resolveSlashCommands(text: string, workspaceRoot: string): Promise<string> {
 		if (this.isDisposed) {
 			return text
 		}
 		try {
-			const workspaceRoot = await this.getWorkspaceRoot()
 			const service = await this.ensureUserInstructionService(workspaceRoot)
 			return service.resolveRuntimeSlashCommand(text)
 		} catch (error) {
@@ -920,8 +918,10 @@ export class Controller {
 	 * and does not understand the webview's `@/path` format or special
 	 * mentions, so the LLM would otherwise never see the referenced content.
 	 */
-	private async resolveContextMentions(text: string): Promise<string> {
-		const withCommands = await this.resolveSlashCommands(text)
+	private async resolveContextMentions(text: string, taskRoot?: string): Promise<string> {
+		const active = sessionWorkspace(this.sessions.getActiveSession()?.startResult)
+		const cwd = taskRoot || active.workspaceRoot || active.cwd || (await this.getWorkspaceRoot())
+		const withCommands = await this.resolveSlashCommands(text, cwd)
 
 		// Quick check: skip mention parsing if there are no @ mentions
 		if (!mentionRegexGlobal.test(withCommands)) {
@@ -931,7 +931,6 @@ export class Controller {
 		mentionRegexGlobal.lastIndex = 0
 
 		try {
-			const cwd = await this.getWorkspaceRoot()
 			const urlContentFetcher = new UrlContentFetcher()
 			const workspaceManager = await this.ensureWorkspaceManager()
 			const resolved = await parseMentions(withCommands, cwd, urlContentFetcher, undefined, workspaceManager)
@@ -944,6 +943,11 @@ export class Controller {
 	}
 
 	// ---- Workspace root resolution ----
+
+	private async getTaskWorkingDirectory(): Promise<string> {
+		const active = sessionWorkspace(this.sessions.getActiveSession()?.startResult)
+		return active.cwd || active.workspaceRoot || this.getWorkspaceRoot()
+	}
 
 	/**
 	 * Get the user's workspace root directory.
@@ -1509,24 +1513,31 @@ export class Controller {
 				userOrdinal === 1
 					? editedText
 					: extractSdkUserText(firstUserMessage ?? {}) || clineMessages[0]?.text || editedText
-			const fallbackCwd = await this.getWorkspaceRoot()
 			const [sessionRecord, historyItem] = await Promise.all([
 				sessionHost.get(sourceSessionId).catch(() => undefined),
 				this.taskHistory.findHistoryItem(currentTask.taskId).catch(() => undefined),
 			])
-			const cwd =
-				sessionRecord?.cwd?.trim() ||
-				sessionRecord?.workspaceRoot?.trim() ||
-				historyItem?.cwdOnTaskInitialization?.trim() ||
-				fallbackCwd
+			const live = sessionWorkspace(activeSession?.startResult)
+			const workspace = await resolveTaskWorkspace(
+				{
+					cwd:
+						live.cwd ||
+						sessionRecord?.cwd?.trim() ||
+						(input.restoreWorkspace ? undefined : historyItem?.cwdOnTaskInitialization),
+					workspaceRoot: live.workspaceRoot || sessionRecord?.workspaceRoot?.trim() || historyItem?.workspaceRoot,
+				},
+				() => this.getWorkspaceRoot(),
+				input.restoreWorkspace,
+			)
+			const { cwd } = workspace
 			const mode = this.stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
-			const config = await this.sessionConfigBuilder.build({ cwd, mode, prompt: historyTitle })
+			const config = await this.sessionConfigBuilder.build({ ...workspace, mode, prompt: historyTitle })
 			if (usesClineAccountAuth(config.providerId) && !config.apiKey) {
 				this.emitClineAuthErrorWithTelemetry(editedText)
 				return
 			}
 
-			const resolvedPrompt = await this.resolveContextMentions(editedText)
+			const resolvedPrompt = await this.resolveContextMentions(editedText, workspace.workspaceRoot || cwd)
 			const startInput = {
 				...buildStartSessionInput(config, { prompt: historyTitle, cwd, mode }),
 				initialMessages,
@@ -1536,6 +1547,9 @@ export class Controller {
 				},
 			}
 
+			if (currentTask !== this.task || activeSession !== this.sessions.getActiveSession()) {
+				throw new Error("The active task changed while preparing the edit")
+			}
 			if (input.restoreWorkspace) {
 				if (activeSession?.isRunning) {
 					throw new Error("Wait for the current run to finish before restoring workspace changes")
@@ -1553,6 +1567,9 @@ export class Controller {
 						omitCheckpointMessageFromSession: true,
 					},
 				})
+				if (currentTask !== this.task || activeSession !== this.sessions.getActiveSession()) {
+					throw new Error("The active task changed while restoring workspace files")
+				}
 			}
 
 			const { startResult, sdkHost } = await this.sessions.startNewSession(startInput)
@@ -1570,6 +1587,9 @@ export class Controller {
 
 			const newHistoryItem = createHistoryItemFromSession(startResult.sessionId, historyTitle, config.modelId, cwd)
 			await this.taskHistory.updateTaskHistoryItem(newHistoryItem)
+			if (this.task !== task) {
+				return
+			}
 
 			const visibleMessages = clineMessages.slice(0, targetIndex)
 			if (visibleMessages.length > 0) {
@@ -1588,7 +1608,9 @@ export class Controller {
 			])
 			await this.postStateToWebview()
 
-			this.sessions.fireAndForgetSend(sdkHost, startResult.sessionId, resolvedPrompt, input.images, input.files)
+			if (this.task === task) {
+				this.sessions.fireAndForgetSend(sdkHost, startResult.sessionId, resolvedPrompt, input.images, input.files)
+			}
 		} finally {
 			await tempHost?.dispose("editMessageAndRegenerate")
 		}
@@ -1617,12 +1639,19 @@ export class Controller {
 			throw new Error(`Could not find user message for checkpoint run ${checkpointRunCount}`)
 		}
 
-		const cwd = await this.getWorkspaceRoot()
+		const workspace = await resolveTaskWorkspace(
+			sessionWorkspace(activeSession.startResult),
+			() => this.getWorkspaceRoot(),
+			restoreWorkspace,
+		)
+		const { cwd } = workspace
 		const mode = this.stateManager.getGlobalSettingsKey("mode") === "plan" ? "plan" : "act"
 		const firstUserMessage = currentMessages.find(isVisibleCheckpointUserMessage)
 		const restoredText = target?.message.text ?? ""
 		const historyTitle = checkpointRunCount === 1 ? restoredText : firstUserMessage?.text || restoredText
-		const config = restoreMessages ? await this.sessionConfigBuilder.build({ cwd, mode, prompt: historyTitle }) : undefined
+		const config = restoreMessages
+			? await this.sessionConfigBuilder.build({ ...workspace, mode, prompt: historyTitle })
+			: undefined
 		if (config && usesClineAccountAuth(config.providerId) && !config.apiKey) {
 			this.emitClineAuthErrorWithTelemetry(restoredText)
 			return
@@ -1638,6 +1667,9 @@ export class Controller {
 				}
 			: undefined
 
+		if (currentTask !== this.task || activeSession !== this.sessions.getActiveSession() || activeSession.isRunning) {
+			throw new Error("The task changed while preparing the checkpoint restore")
+		}
 		const restored = await this.sessions.restoreActiveSession({
 			sessionId: activeSession.sessionId,
 			checkpointRunCount,
@@ -1672,6 +1704,9 @@ export class Controller {
 
 		const newHistoryItem = createHistoryItemFromSession(restored.sessionId, historyTitle, config?.modelId ?? "", cwd)
 		await this.taskHistory.updateTaskHistoryItem(newHistoryItem)
+		if (this.task !== task) {
+			return
+		}
 
 		const visibleMessages = currentMessages.slice(0, target.index)
 		if (visibleMessages.length > 0) {

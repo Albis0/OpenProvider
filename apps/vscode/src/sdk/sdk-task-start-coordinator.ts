@@ -7,7 +7,6 @@ import type { Settings } from "@shared/storage/state-keys"
 import type { Mode } from "@shared/storage/types"
 import type { StateManager } from "@/core/storage/StateManager"
 import { Logger } from "@/shared/services/Logger"
-import { isDirectory } from "@/utils/fs"
 import { PROVIDER_FAILURE_ERROR_TYPE, PROVIDER_FAILURE_PHASE, type ProviderFailureTelemetry } from "./provider-failure-telemetry"
 import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
 import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
@@ -16,6 +15,7 @@ import { historyItemToSessionMetadata, type SdkTaskHistory } from "./sdk-task-hi
 import type { SdkSessionHost } from "./session-host"
 import { createTaskProxy, type TaskProxy } from "./task-proxy"
 import type { VscodeSessionHost } from "./vscode-session-host"
+import { resolveTaskWorkspace } from "./workspace-root"
 
 type StartInput = Parameters<VscodeSessionHost["start"]>[0]
 type InitialMessages = StartInput["initialMessages"]
@@ -176,20 +176,19 @@ export class SdkTaskStartCoordinator {
 				return
 			}
 
-			// A task's stored cwd may have been deleted/moved since the task ran
-			// (or migrated from another machine) — feeding a stale path into the
-			// session bootstrap makes workspace init fail. Fall back to the live
-			// workspace root instead.
-			const storedCwd = historyItem.cwdOnTaskInitialization
-			const cwd = storedCwd && (await isDirectory(storedCwd)) ? storedCwd : await this.options.getWorkspaceRoot()
+			const workspace = await resolveTaskWorkspace(
+				{ cwd: historyItem.cwdOnTaskInitialization, workspaceRoot: historyItem.workspaceRoot },
+				this.options.getWorkspaceRoot,
+			)
 			const config = await this.options.sessionConfigBuilder.build({
-				cwd,
+				...workspace,
 				mode: "act",
 			})
 
 			const tempManager = await this.options.createTempSessionHost()
-			const initialMessages = await this.options.loadInitialMessages(tempManager, taskId)
-			await tempManager.dispose("readMessages")
+			const initialMessages = await this.options
+				.loadInitialMessages(tempManager, taskId)
+				.finally(() => tempManager.dispose("readMessages"))
 
 			const { startResult } = await this.options.sessions.startNewSession({
 				config,

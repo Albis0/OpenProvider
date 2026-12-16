@@ -4,6 +4,7 @@ import type { SdkSessionConfigBuilder } from "./sdk-session-config-builder"
 import type { SdkInitialMessages, SdkSessionHost } from "./session-host"
 import type { TaskProxy } from "./task-proxy"
 import type { VscodeSessionHost } from "./vscode-session-host"
+import { sessionWorkspace } from "./workspace-root"
 
 type SessionConfig = Awaited<ReturnType<SdkSessionConfigBuilder["build"]>>
 
@@ -22,10 +23,8 @@ export interface SessionRebuildOptions {
 export async function prepareSessionRebuild(options: SessionRebuildOptions, session: ActiveSession, mode: Mode) {
 	const { sessionId, sdkHost, startResult } = session
 	const task = options.getTask()
-	const runtime = startResult?.runtimeConfig
-	const manifest = startResult?.manifest
-	const workspaceRoot = runtime?.workspaceRoot?.trim() || manifest?.workspace_root?.trim()
-	const cwd = runtime?.cwd?.trim() || manifest?.cwd?.trim() || workspaceRoot || (await options.getWorkspaceRoot())
+	const { cwd: sessionCwd, workspaceRoot } = sessionWorkspace(startResult)
+	const cwd = sessionCwd || workspaceRoot || (await options.getWorkspaceRoot())
 	const config = await options.sessionConfigBuilder.build({ cwd, mode, ...(workspaceRoot ? { workspaceRoot } : {}) })
 	config.sessionId = sessionId
 

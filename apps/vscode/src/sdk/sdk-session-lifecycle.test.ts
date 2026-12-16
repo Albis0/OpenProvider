@@ -495,6 +495,37 @@ describe("SdkSessionLifecycle", () => {
 		expect(sdkHost.stop).not.toHaveBeenCalled()
 	})
 
+	it("rejects a checkpoint request for a different session before touching the workspace", async () => {
+		const sdkHost = makeSdkHost()
+		mockCreateSessionHost.mockResolvedValueOnce(sdkHost)
+		const lifecycle = makeLifecycle()
+		await lifecycle.startNewSession({} as StartInput)
+		await expect(lifecycle.restoreActiveSession({ sessionId: "old", checkpointRunCount: 1 })).rejects.toThrow()
+		expect(sdkHost.restore).not.toHaveBeenCalled()
+	})
+
+	it("discards a late checkpoint session when a new task opens during restore", async () => {
+		const sdkHost = makeSdkHost()
+		mockCreateSessionHost.mockResolvedValueOnce(sdkHost)
+		const lifecycle = makeLifecycle()
+		await lifecycle.startNewSession({} as StartInput)
+		sdkHost.restore.mockImplementationOnce(async () => {
+			sdkHost.start.mockResolvedValueOnce({ sessionId: "other" })
+			await lifecycle.startNewSession({} as StartInput)
+			return {
+				sessionId: "late",
+				startResult: { sessionId: "late" },
+				checkpoint: { ref: "abc", createdAt: 1, runCount: 1 },
+			}
+		})
+		await expect(lifecycle.restoreActiveSession({ sessionId: "session-123", checkpointRunCount: 1 })).rejects.toThrow(
+			"changed",
+		)
+		expect(lifecycle.getActiveSession()?.sessionId).toBe("other")
+		expect(sdkHost.stop).toHaveBeenCalledWith("late")
+		expect(sdkHost.stop).not.toHaveBeenCalledWith("other")
+	})
+
 	it("adopts the restored session and stops the source session", async () => {
 		const restored = {
 			sessionId: "restored-session",

@@ -12,6 +12,7 @@ import { historyItemToSessionMetadata, type SdkTaskHistory } from "./sdk-task-hi
 import type { SdkSessionHost } from "./session-host"
 import type { TaskProxy } from "./task-proxy"
 import type { VscodeSessionHost } from "./vscode-session-host"
+import { resolveTaskWorkspace, sessionWorkspace } from "./workspace-root"
 
 type StartInput = Parameters<VscodeSessionHost["start"]>[0]
 type InitialMessages = StartInput["initialMessages"]
@@ -72,10 +73,12 @@ export class SdkFollowupCoordinator {
 			// Rebuilds replace the active session. Wait before choosing the host so
 			// this follow-up cannot be sent to the session being replaced.
 			await this.options.waitForPendingRebuilds()
+			if (this.options.getTask() !== task) {
+				return
+			}
 			activeSession = this.options.sessions.getActiveSession()
 		}
 		if (!isActiveTurnInProgress() && task) {
-			Logger.log(`[SdkController] askResponse: No active session but task exists (${task.taskId}), resuming...`)
 			await this.tryResumeSessionFromTask(task.taskId, prompt, images, files)
 			return
 		}
@@ -103,14 +106,21 @@ export class SdkFollowupCoordinator {
 		}
 
 		const resolvedPrompt = prompt ? await this.options.resolveContextMentions(prompt) : ""
+		if (this.options.getTask() !== task || this.options.sessions.getActiveSession() !== activeSession) {
+			return
+		}
 		this.options.sessions.fireAndForgetSend(sdkHost, sessionId, resolvedPrompt, images, files, delivery)
 	}
 
 	private async tryResumeSessionFromTask(taskId: string, prompt?: string, images?: string[], files?: string[]): Promise<void> {
+		const task = this.options.getTask()
 		try {
 			await this.resumeSessionFromTask(taskId, prompt, images, files)
 		} catch (error) {
 			Logger.error("[SdkController] Failed to resume session from task:", error)
+			if (this.options.getTask() !== task) {
+				return
+			}
 
 			const errorMsg = error instanceof Error ? error.message : String(error)
 			const isClineAuth =
@@ -143,24 +153,37 @@ export class SdkFollowupCoordinator {
 	private async resumeSessionFromTask(taskId: string, prompt?: string, images?: string[], files?: string[]): Promise<void> {
 		Logger.log(`[SdkController] Resuming session from task: ${taskId}`)
 
+		const task = this.options.getTask()
+		const active = this.options.sessions.getActiveSession()
 		const historyItem = await this.options.taskHistory.findHistoryItem(taskId)
-		const cwd = historyItem?.cwdOnTaskInitialization ?? (await this.options.getWorkspaceRoot())
+		const live = sessionWorkspace(active?.sessionId === taskId ? active.startResult : undefined)
+		const workspace = await resolveTaskWorkspace(
+			{
+				cwd: live.cwd || historyItem?.cwdOnTaskInitialization,
+				workspaceRoot: live.workspaceRoot || historyItem?.workspaceRoot,
+			},
+			this.options.getWorkspaceRoot,
+		)
 
 		const modeValue = this.options.stateManager.getGlobalSettingsKey("mode")
 		const mode: Mode = modeValue === "plan" || modeValue === "act" ? modeValue : "act"
-		const config = await this.options.sessionConfigBuilder.build({ cwd, mode })
+		const config = await this.options.sessionConfigBuilder.build({ ...workspace, mode })
 		config.sessionId = taskId
 
 		const isLegacyTask = await this.options.taskHistory.isLegacyTask(taskId)
 		const tempManager = await this.options.createTempSessionHost()
-		const persistedInitialMessages = await this.options.loadInitialMessages(tempManager, taskId)
-		await tempManager.dispose("readMessages")
+		const persistedInitialMessages = await this.options
+			.loadInitialMessages(tempManager, taskId)
+			.finally(() => tempManager.dispose("readMessages"))
 		const initialMessages = isLegacyTask
 			? await this.options.taskHistory.getLegacyResumeInitialMessages(taskId, persistedInitialMessages)
 			: persistedInitialMessages
 
 		Logger.log(`[SdkController] Resuming with ${initialMessages?.length ?? 0} initial messages`)
 
+		if (this.options.getTask() !== task || this.options.sessions.getActiveSession() !== active) {
+			return
+		}
 		const { startResult, sdkHost } = await this.options.sessions.startNewSession({
 			config,
 			interactive: true,
@@ -168,7 +191,9 @@ export class SdkFollowupCoordinator {
 			...(historyItem ? { sessionMetadata: historyItemToSessionMetadata(historyItem, config.modelId) } : {}),
 		})
 
-		const task = this.options.getTask()
+		if (this.options.getTask() !== task) {
+			return
+		}
 		if (task && task.taskId !== startResult.sessionId) {
 			task.taskId = startResult.sessionId
 		}
@@ -179,6 +204,9 @@ export class SdkFollowupCoordinator {
 			historyItem.ts = Date.now()
 			historyItem.modelId = config.modelId
 			await this.options.taskHistory.updateTaskHistoryItem(historyItem)
+			if (this.options.getTask() !== task) {
+				return
+			}
 		}
 
 		// Echo whenever the user supplied content, including attachment-only
@@ -199,6 +227,9 @@ export class SdkFollowupCoordinator {
 				: TASK_RESUMPTION_PROMPT)
 
 		const resolvedPrompt = await this.options.resolveContextMentions(effectivePrompt)
+		if (this.options.getTask() !== task) {
+			return
+		}
 		this.options.sessions.fireAndForgetSend(sdkHost, startResult.sessionId, resolvedPrompt, images, files)
 	}
 

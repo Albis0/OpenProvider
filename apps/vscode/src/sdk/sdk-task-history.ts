@@ -535,7 +535,7 @@ export class SdkTaskHistory {
 		this.invalidateMetadataHistoryCache()
 	}
 
-	async findHistoryItem(taskId: string): Promise<HistoryItem | undefined> {
+	async findHistoryItem(taskId: string): Promise<(HistoryItem & { workspaceRoot?: string }) | undefined> {
 		const sdkHistoryItem = await this.withHistoryHost(async (host) => {
 			const sdkRecord = await host.get(taskId)
 			if (!sdkRecord || sdkRecord.isSubagent === true) {
@@ -544,7 +544,7 @@ export class SdkTaskHistory {
 
 			const historyItem = sessionHistoryRecordToHistoryItem(sdkRecord as SessionHistoryRecord)
 			historyItem.size = await this.getCachedTaskSize(host, sdkRecord as SessionHistoryRecord)
-			return historyItem
+			return { ...historyItem, workspaceRoot: sdkRecord.workspaceRoot }
 		})
 		if (sdkHistoryItem) {
 			return sdkHistoryItem

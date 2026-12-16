@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { StateManager } from "@/core/storage/StateManager"
+import { isDirectory } from "@/utils/fs"
 import { SdkFollowupCoordinator, type SdkFollowupCoordinatorOptions } from "./sdk-followup-coordinator"
 
 vi.mock("@/shared/services/Logger", () => ({
@@ -10,9 +11,12 @@ vi.mock("@/shared/services/Logger", () => ({
 	},
 }))
 
+vi.mock("@/utils/fs", () => ({ isDirectory: vi.fn() }))
+
 describe("SdkFollowupCoordinator", () => {
 	beforeEach(() => {
 		vi.clearAllMocks()
+		vi.mocked(isDirectory).mockResolvedValue(true)
 	})
 
 	it("resolves pending tool approvals without sending a follow-up", async () => {
@@ -300,6 +304,50 @@ describe("SdkFollowupCoordinator", () => {
 			undefined,
 		)
 		expect(options.postStateToWebview).toHaveBeenCalledOnce()
+	})
+
+	it("preserves the live task directory and root across an idle follow-up", async () => {
+		const activeSession = {
+			...makeActiveSession(),
+			startResult: { runtimeConfig: { cwd: "/repo/web", workspaceRoot: "/repo" } },
+		}
+		const { coordinator, options } = makeCoordinator({ activeSession, task: makeTask(activeSession.sessionId) })
+		await coordinator.askResponse("continue")
+		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/repo/web", workspaceRoot: "/repo", mode: "act" })
+		expect(options.getWorkspaceRoot).not.toHaveBeenCalled()
+	})
+
+	it("falls back to the saved workspace when a task subfolder was removed", async () => {
+		vi.mocked(isDirectory).mockImplementation(async (path) => path === "/repo")
+		const { coordinator, options } = makeCoordinator({ task: makeTask("task-1") })
+		options.taskHistory.findHistoryItem.mockResolvedValueOnce({
+			id: "task-1",
+			cwdOnTaskInitialization: "/repo/gone",
+			workspaceRoot: "/repo",
+		})
+		await coordinator.askResponse("continue")
+		expect(options.sessionConfigBuilder.build).toHaveBeenCalledWith({ cwd: "/repo", mode: "act" })
+		expect(options.getWorkspaceRoot).not.toHaveBeenCalled()
+	})
+
+	it("leaves a newly opened task alone if history finishes loading late", async () => {
+		const { coordinator, options, tempHost } = makeCoordinator({ task: makeTask("task-1") })
+		options.loadInitialMessages.mockImplementationOnce(async () => {
+			options.getTask.mockReturnValue(makeTask("task-2"))
+			return [{ role: "user", content: "old task" }]
+		})
+		await coordinator.askResponse("continue")
+		expect(tempHost.dispose).toHaveBeenCalledOnce()
+		expect(options.sessions.startNewSession).not.toHaveBeenCalled()
+		expect(options.sessions.fireAndForgetSend).not.toHaveBeenCalled()
+	})
+
+	it("disposes the temporary host if reading a task fails", async () => {
+		const { coordinator, options, tempHost } = makeCoordinator({ task: makeTask("task-1") })
+		options.loadInitialMessages.mockRejectedValueOnce(new Error("read failed"))
+		await coordinator.askResponse("continue")
+		expect(tempHost.dispose).toHaveBeenCalledOnce()
+		expect(options.onResumeFailed).toHaveBeenCalledOnce()
 	})
 
 	it("adds a legacy warning to initial messages when resuming a legacy task", async () => {
