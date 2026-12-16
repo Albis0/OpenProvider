@@ -19,7 +19,13 @@ import type { Mode } from "@shared/storage/types"
 import { toLegacyApiProvider } from "@/shared/model-catalog/provider-helpers"
 import { Logger } from "@/shared/services/Logger"
 import { describeFailureKind, type FailureKind } from "./failure-classifier"
-import { buildProviderSwitchPatch, RATE_LIMIT_COOLDOWN_MS, selectNextProvider } from "./provider-failover"
+import {
+	buildProviderSwitchPatch,
+	type FailoverCandidateInput,
+	fallbackCandidates,
+	RATE_LIMIT_COOLDOWN_MS,
+	selectNextProvider,
+} from "./provider-failover"
 
 export interface SdkFailoverCoordinatorOptions {
 	getFailoverMode: () => FailoverMode
@@ -74,7 +80,7 @@ export type FailoverOutcome =
 	| { kind: "disabled" }
 	/** Nothing left to switch to; the error surfaces unchanged. */
 	| { kind: "exhausted" }
-	/** Mode is "ask" and the user said no. */
+	/** The user declined or the approved switch is no longer valid. */
 	| { kind: "declined" }
 
 const STAY_ANSWER = "Stay and show the error"
@@ -259,9 +265,21 @@ export class SdkFailoverCoordinator {
 		return this.switchTo(plan, attempt, resume, "manual")
 	}
 
-	private isEligibleBackup(provider: ApiProvider, config: ApiConfiguration): boolean {
+	private backupIssue(
+		provider: ApiProvider,
+		config: ApiConfiguration,
+	): Pick<ProviderFailoverNotice, "summary" | "missingCredentials"> | undefined {
 		const order = normalizeFailoverOrder(this.options.getFailoverOrder() ?? DEFAULT_FAILOVER_ORDER)
-		return order.includes(provider) && this.options.hasCredentials(provider, config) && !this.readCooldowns().has(provider)
+		if (!order.includes(provider)) {
+			return { summary: `${provider} is no longer in Provider Priority.` }
+		}
+		if (!this.options.hasCredentials(provider, config)) {
+			return { summary: `Credentials for ${provider} are no longer available.`, missingCredentials: true }
+		}
+		if (this.readCooldowns().has(provider)) {
+			return { summary: `${provider} went on cooldown while you were confirming the switch.` }
+		}
+		return undefined
 	}
 
 	/** How many times this provider has already failed this turn. */
@@ -341,15 +359,19 @@ export class SdkFailoverCoordinator {
 			this.exhausted.add(toLegacyApiProvider(active))
 		}
 
-		const next = selectNextProvider({
+		const candidateInput = (
+			settings: ApiConfiguration,
+			order: readonly ApiProvider[] | undefined,
+		): FailoverCandidateInput => ({
 			failedProviderId: failedProvider,
 			activeProviderId: active,
-			configuredOrder,
+			configuredOrder: order,
 			exhausted: this.exhausted,
-			hasCredentials: (providerId) => this.options.hasCredentials(providerId, config),
+			hasCredentials: (providerId) => this.options.hasCredentials(providerId, settings),
 			cooldownUntil: this.readCooldowns(),
 			now: () => this.now(),
 		})
+		const next = selectNextProvider(candidateInput(config, configuredOrder))
 
 		if (next.kind !== "ready") {
 			if (next.kind === "cooling" && attempt.taskId) {
@@ -373,21 +395,33 @@ export class SdkFailoverCoordinator {
 			// The task mode, settings, or credentials can change while the prompt is open.
 			const current = this.options.getApiConfiguration()
 			const currentActive = taskMode === "plan" ? current.planModeApiProvider : current.actModeApiProvider
-			if (
-				this.options.getMode() !== taskMode ||
-				currentActive !== active ||
-				this.options.getFailoverMode() === "stop" ||
-				!this.isEligibleBackup(next.provider, current)
-			) {
+			if (this.options.getMode() !== taskMode || currentActive !== active) {
+				return { kind: "declined" }
+			}
+			if (this.options.getFailoverMode() === "stop") {
+				this.announce("Provider Priority changed to Never switch while you were confirming.")
+				return { kind: "declined" }
+			}
+			const issue = this.backupIssue(next.provider, current)
+			if (issue) {
+				// Approval only covers the named backup. Offer alternatives for an explicit retry.
+				if (attempt.taskId) {
+					const input = candidateInput(current, this.options.getFailoverOrder())
+					const providers = Array.from(fallbackCandidates(input), ({ provider }) => provider)
+					this.recovery = { taskId: attempt.taskId, mode: taskMode, active, providers }
+				}
+				this.announce(issue.summary, { missingCredentials: issue.missingCredentials })
 				return { kind: "declined" }
 			}
 			const updatedPlan = this.planSwitch(next.provider, taskMode, current)
 			if (updatedPlan.modelId !== plan.modelId) {
 				this.announce(`The fallback model for ${next.provider} changed during confirmation. Retry to review it.`, {
-					provider: next.provider,
-					expected: plan.modelId,
-					observed: updatedPlan.modelId,
-					source: "settings",
+					modelReview: {
+						provider: next.provider,
+						expected: plan.modelId,
+						observed: updatedPlan.modelId,
+						source: "settings",
+					},
 				})
 				return { kind: "declined" }
 			}
@@ -444,9 +478,9 @@ export class SdkFailoverCoordinator {
 	 * Uses the same banner as a successful switch, with no `to` provider, so the
 	 * two outcomes read as one story rather than two unrelated features.
 	 */
-	private announce(reason: string, modelReview?: ProviderFailoverNotice["modelReview"]): void {
+	private announce(reason: string, details: Pick<ProviderFailoverNotice, "modelReview" | "missingCredentials"> = {}): void {
 		Logger.log(`[Failover] ${reason}`)
-		const notice: ProviderFailoverNotice = { from: "", to: "", summary: reason, unavailable: true, modelReview }
+		const notice: ProviderFailoverNotice = { from: "", to: "", summary: reason, unavailable: true, ...details }
 		this.options.emitMessages([
 			{
 				ts: Date.now(),
@@ -560,7 +594,7 @@ export class SdkFailoverCoordinator {
 				this.options.getMode() === mode &&
 				active === provider &&
 				policy !== "stop" &&
-				this.isEligibleBackup(provider, config)
+				!this.backupIssue(provider, config)
 			) {
 				if (authorization !== "automatic") {
 					modelReview = this.reviewModel(provider, mode, config, modelId)
@@ -580,7 +614,7 @@ export class SdkFailoverCoordinator {
 			Logger.error(`[Failover] resume on ${provider} failed:`, error)
 		}
 		if ((attempt.onResumeFailed || authorization === "manual" || modelReview) && attempt.isCurrentTurn?.() !== false) {
-			this.announce(failureReason, modelReview)
+			this.announce(failureReason, { modelReview })
 			attempt.onResumeFailed?.()
 		}
 		return false

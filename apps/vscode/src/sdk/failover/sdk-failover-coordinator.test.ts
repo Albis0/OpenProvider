@@ -645,14 +645,16 @@ describe("SdkFailoverCoordinator", () => {
 	})
 
 	it("stays put when the user declines", async () => {
-		const { coordinator, applyApiConfiguration, resumeTurn } = makeCoordinator({
+		const { coordinator, applyApiConfiguration, resumeTurn, emitMessages } = makeCoordinator({
 			mode: "ask",
 			answer: "Stay and show the error",
 		})
 
-		const outcome = await coordinator.handleRateLimit(attempt())
+		const outcome = await coordinator.handleRateLimit({ ...attempt(), taskId: "task-1" })
 
 		expect(outcome).toEqual({ kind: "declined" })
+		expect(coordinator.getRecoveryOptions("task-1")).toBeUndefined()
+		expect(emitMessages).not.toHaveBeenCalled()
 		expect(applyApiConfiguration).not.toHaveBeenCalled()
 		expect(resumeTurn).not.toHaveBeenCalled()
 	})
@@ -670,15 +672,93 @@ describe("SdkFailoverCoordinator", () => {
 		expect(resumeTurn).not.toHaveBeenCalled()
 	})
 
-	it("checks that the confirmed provider remains in the fallback order after the prompt", async () => {
-		const order: ApiProvider[] = ["nvidia", "groq"]
-		const { coordinator, askQuestion, applyApiConfiguration } = makeCoordinator({ mode: "ask", order })
+	it("offers the updated order for manual retry when the approved provider was removed", async () => {
+		const order: ApiProvider[] = ["nvidia", "groq", "gemini", "cerebras"]
+		const { coordinator, askQuestion, applyApiConfiguration, resumeTurn, emitMessages } = makeCoordinator({
+			mode: "ask",
+			order,
+		})
 		askQuestion.mockImplementationOnce(async () => {
-			order.pop()
+			order.splice(1, 3, "cerebras", "gemini")
 			return "Switch to groq"
 		})
 
-		expect(await coordinator.handleRateLimit(attempt())).toEqual({ kind: "declined" })
+		expect(await coordinator.handleRateLimit({ ...attempt(), taskId: "task-1" })).toEqual({ kind: "declined" })
+		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text).summary).toContain("groq is no longer in Provider Priority")
+		expect(coordinator.getRecoveryProviders("task-1")).toEqual(["cerebras", "gemini"])
+		expect(coordinator.getRecoveryOptions("task-2")).toBeUndefined()
+		expect(await coordinator.retryWithBackup("task-1", "groq", resumeTurn)).toBe(false)
+		expect(applyApiConfiguration).not.toHaveBeenCalled()
+		expect(resumeTurn).not.toHaveBeenCalled()
+		expect(await coordinator.retryWithBackup("task-1", "gemini", resumeTurn)).toBe(true)
+		expect(applyApiConfiguration).toHaveBeenCalledWith(
+			expect.objectContaining({ actModeApiProvider: "gemini" }),
+			expect.anything(),
+		)
+		expect(resumeTurn).toHaveBeenCalledOnce()
+	})
+
+	it("links to API settings and filters out backups that lost credentials during confirmation", async () => {
+		const keyed = ["nvidia", "gemini", "groq"]
+		const { coordinator, askQuestion, emitMessages, applyApiConfiguration } = makeCoordinator({
+			mode: "ask",
+			order: ["nvidia", "groq", "cerebras", "gemini"],
+			keyed,
+			resolveSwitchModel: (provider) => `${provider}-model`,
+		})
+		askQuestion.mockImplementationOnce(async () => {
+			keyed.pop()
+			return "Switch to groq"
+		})
+
+		expect(await coordinator.handleRateLimit({ ...attempt(), taskId: "task-1" })).toEqual({ kind: "declined" })
+		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text)).toMatchObject({
+			summary: expect.stringContaining("Credentials for groq"),
+			unavailable: true,
+			missingCredentials: true,
+		})
+		expect(coordinator.getRecoveryOptions("task-1")).toEqual({ providers: ["gemini"], modelIds: { gemini: "gemini-model" } })
+		expect(applyApiConfiguration).not.toHaveBeenCalled()
+	})
+
+	it("keeps a newly cooling backup visible but blocks retries until its deadline", async () => {
+		let now = 1000
+		const times: Record<string, number> = {}
+		const { coordinator, askQuestion, emitMessages, applyApiConfiguration, resumeTurn } = makeCoordinator({
+			mode: "ask",
+			order: ["nvidia", "groq", "gemini"],
+			now: () => now,
+			cooldownStorage: { read: () => times, write: (changes) => Object.assign(times, changes) },
+		})
+		askQuestion.mockImplementationOnce(async () => {
+			times.groq = 6000
+			return "Switch to groq"
+		})
+
+		expect(await coordinator.handleRateLimit({ ...attempt(), taskId: "task-1" })).toEqual({ kind: "declined" })
+		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text).summary).toContain("groq went on cooldown")
+		expect(coordinator.getRecoveryProviders("task-1")).toEqual(["groq", "gemini"])
+		expect(coordinator.getProviderRetryTimes().groq).toBe(6000)
+		expect(await coordinator.retryWithBackup("task-1", "groq", resumeTurn)).toBe(false)
+		expect(applyApiConfiguration).not.toHaveBeenCalled()
+		now = 6000
+		expect(resumeTurn).not.toHaveBeenCalled()
+		expect(await coordinator.retryWithBackup("task-1", "groq", resumeTurn)).toBe(true)
+		expect(resumeTurn).toHaveBeenCalledOnce()
+	})
+
+	it("offers no alternatives when switching is disabled during confirmation", async () => {
+		const settings: { mode: FailoverMode } = { mode: "ask" }
+		const { coordinator, askQuestion, emitMessages, applyApiConfiguration } = makeCoordinator(settings)
+		askQuestion.mockImplementationOnce(async () => {
+			settings.mode = "stop"
+			return "Switch to groq"
+		})
+
+		expect(await coordinator.handleRateLimit({ ...attempt(), taskId: "task-1" })).toEqual({ kind: "declined" })
+		expect(JSON.parse(emitMessages.mock.calls[0][0][0].text).summary).toContain("Never switch")
+		settings.mode = "ask"
+		expect(coordinator.getRecoveryOptions("task-1")).toBeUndefined()
 		expect(applyApiConfiguration).not.toHaveBeenCalled()
 	})
 

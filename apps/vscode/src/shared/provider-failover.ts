@@ -52,6 +52,7 @@ export interface ProviderFailoverNotice {
 	fromRetryAt?: number
 	summary: string
 	unavailable?: true
+	missingCredentials?: true
 	modelReview?: {
 		provider: string
 		expected?: string

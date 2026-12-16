@@ -71,13 +71,20 @@ Each provider sets its own quotas and pricing. Choose a free-tier model on each 
 
 OpenProvider skips providers without credentials and those still cooling down. It tries each provider at most once per turn. Clearing the list disables backups until you add one or select **Restore default order**.
 
-**All backups busy?** Chat shows the earliest retry time in your local time zone. Expand **Other backups** to compare countdowns. When several providers are ready, select **Retry with** beside the one you want. This switches the active provider and keeps your saved priority order. A countdown reaching zero never sends a request on its own.
+### Picking up a paused task
 
-Check the model shown beside each backup before retrying. **Model unknown** means OpenProvider could not determine the model in advance.
+Suppose you approve Groq just as another request uses up its quota. Chat explains why the switch stopped. If Gemini is ready, check its model and select **Retry with gemini** to continue. Your approval for Groq never sends the conversation to Gemini.
 
-When you approve a switch or select **Retry with**, OpenProvider checks the displayed model against the settings and the new session. If the selection changed before you clicked, review the updated choice. If the new session reports a different model or cannot confirm a named model, **Retry paused** shows what differed. Select **Open API Configuration** to review your settings before trying again.
+| What you see in chat | What you can do |
+| --- | --- |
+| **Earliest fallback** | Check the local retry time. Expand **Other backups** to compare countdowns and models. |
+| **Retry with** | Choose a ready provider without changing the saved order. **Model unknown** means the model could not be identified in advance. |
+| **Provider switch unavailable** | Follow the link to **API Configuration** for missing credentials or **Provider Priority** to review your fallback list. |
+| **Retry paused** | Compare the approved model with the current settings or the model reported by the new session. Review **API Configuration** before retrying. |
 
-The countdown uses the provider's retry time or a two-minute fallback. It survives a window reload in the same workspace and clears after a successful turn.
+OpenProvider checks the model when you approve a switch or select **Retry with**. If the settings changed or the new session can't confirm the named model, the request stays paused for review.
+
+The countdown uses the provider's retry time or a two-minute fallback. It survives a window reload in the same workspace and clears after a successful turn. Reaching zero never sends a request on its own.
 
 **History unavailable?** If the chat has a conversation and OpenProvider can't load it for a switch, the current session stays open and chat shows an error.
 

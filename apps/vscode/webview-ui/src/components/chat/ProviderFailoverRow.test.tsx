@@ -90,6 +90,19 @@ describe("ProviderFailoverRow", () => {
 		expect(screen.getByText("approved-model")).toBeVisible()
 	})
 
+	it("opens API Configuration for missing credentials without showing a model mismatch", () => {
+		const text = JSON.stringify({
+			unavailable: true,
+			summary: "Credentials for groq are no longer available.",
+			missingCredentials: true,
+		})
+		render(<ProviderFailoverRow text={text} />)
+		expect(screen.getByText("Credentials for groq are no longer available.")).toBeVisible()
+		expect(screen.queryByText("Approved")).not.toBeInTheDocument()
+		fireEvent.click(screen.getByRole("button", { name: "Open API Configuration" }))
+		expect(navigateToSettings).toHaveBeenCalledWith("api-config")
+	})
+
 	it("shows the failed fallback reason and opens Provider Priority", () => {
 		render(<ProviderFailoverRow text={JSON.stringify({ unavailable: true, summary: "Backups were on cooldown." })} />)
 

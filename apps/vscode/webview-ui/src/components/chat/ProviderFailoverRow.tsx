@@ -18,6 +18,8 @@ function parseNotice(text: string): ProviderFailoverNotice {
 				typeof fromRetryAt === "number" && Number.isFinite(new Date(fromRetryAt).getTime()) ? fromRetryAt : undefined,
 			summary: typeof parsed.summary === "string" ? parsed.summary : text,
 			unavailable: parsed.unavailable === true ? true : undefined,
+			missingCredentials:
+				parsed.unavailable === true && !parsed.to && parsed.missingCredentials === true ? true : undefined,
 			modelReview:
 				parsed.unavailable === true &&
 				!parsed.to &&
@@ -39,7 +41,9 @@ function parseNotice(text: string): ProviderFailoverNotice {
 
 export function ProviderFailoverRow({ text }: { text: string }) {
 	const { navigateToSettings, providerRetryAt } = useExtensionState()
-	const { from, to, fromModelId, toModelId, fromRetryAt, summary, unavailable, modelReview } = parseNotice(text)
+	const { from, to, fromModelId, toModelId, fromRetryAt, summary, unavailable, modelReview, missingCredentials } =
+		parseNotice(text)
+	const showApiConfig = !!modelReview || missingCredentials
 	const liveRetryAt = providerRetryAt ? providerRetryAt[toLegacyApiProvider(from)] : fromRetryAt
 	const retryAt = from && to && fromRetryAt !== undefined ? liveRetryAt : undefined
 	const now = useCooldownClock(retryAt)
@@ -100,9 +104,9 @@ export function ProviderFailoverRow({ text }: { text: string }) {
 				<div className="mt-1.5 flex flex-col items-start gap-1 pl-5">
 					<button
 						className="border-none bg-transparent p-0 text-xs text-link hover:underline"
-						onClick={() => navigateToSettings(modelReview ? "api-config" : "provider-priority")}
+						onClick={() => navigateToSettings(showApiConfig ? "api-config" : "provider-priority")}
 						type="button">
-						{modelReview ? "Open API Configuration" : "Open Provider Priority"}
+						{showApiConfig ? "Open API Configuration" : "Open Provider Priority"}
 					</button>
 				</div>
 			)}

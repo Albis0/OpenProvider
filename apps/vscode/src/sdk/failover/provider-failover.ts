@@ -52,29 +52,34 @@ type FailoverCandidate =
 	| { kind: "cooling"; providers: ApiProvider[] }
 	| { kind: "unavailable" }
 
-/** Finds the first eligible provider and distinguishes cooling backups from an exhausted order. */
-export function selectNextProvider(input: FailoverCandidateInput): FailoverCandidate {
+/** Manual recovery can offer every backup. Automatic selection stops at the first ready one. */
+export function* fallbackCandidates(input: FailoverCandidateInput): Generator<{ provider: ApiProvider; cooling: boolean }> {
 	const order = normalizeFailoverOrder(input.configuredOrder ?? DEFAULT_FAILOVER_ORDER)
 	const failed = input.failedProviderId ? toLegacyApiProvider(input.failedProviderId) : undefined
 	const active = input.activeProviderId ? toLegacyApiProvider(input.activeProviderId) : undefined
 	const now = (input.now ?? Date.now)()
-
-	const coolingBackups: ApiProvider[] = []
 
 	for (const candidate of order) {
 		if (candidate === failed || candidate === active || !input.hasCredentials(candidate)) {
 			continue
 		}
 		const until = input.cooldownUntil?.get(candidate)
-		if (until !== undefined && until > now) {
-			coolingBackups.push(candidate)
-			continue
-		}
-		if (!input.exhausted.has(candidate)) {
-			return { kind: "ready", provider: candidate }
+		const cooling = until !== undefined && until > now
+		if (cooling || !input.exhausted.has(candidate)) {
+			yield { provider: candidate, cooling }
 		}
 	}
+}
 
+/** Finds the first eligible provider and distinguishes cooling backups from an exhausted order. */
+export function selectNextProvider(input: FailoverCandidateInput): FailoverCandidate {
+	const coolingBackups: ApiProvider[] = []
+	for (const { provider, cooling } of fallbackCandidates(input)) {
+		if (!cooling) {
+			return { kind: "ready", provider }
+		}
+		coolingBackups.push(provider)
+	}
 	return coolingBackups.length > 0 ? { kind: "cooling", providers: coolingBackups } : { kind: "unavailable" }
 }
 
